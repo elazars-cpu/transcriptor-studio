@@ -75,12 +75,23 @@ def test_full_demo_pipeline_and_exports(client: TestClient):
     assert xml_transposed.status_code == 200
     assert "Transposed +3 st" in xml_transposed.text
 
-    # 3. Verify Vector PDF export (Verovio + PyMuPDF)
+    # 3. Verify Vector PDF export (Verovio -> Skia Vector PDF) is non-blank and inked!
+    import numpy as np
+    import pymupdf
+
     pdf_res = client.get(f"/api/projects/{pid}/export/pdf?transpose=2")
     assert pdf_res.status_code == 200
     assert pdf_res.headers["content-type"] == "application/pdf"
     assert pdf_res.content.startswith(b"%PDF")
     assert len(pdf_res.content) > 5000
+
+    pdf_doc = pymupdf.open(stream=pdf_res.content, filetype="pdf")
+    assert len(pdf_doc) >= 1
+    pix = pdf_doc[0].get_pixmap(dpi=96)
+    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    ink_pct = float(np.mean(arr < 240) * 100)
+    pdf_doc.close()
+    assert ink_pct > 1.0, f"PDF page 1 appears blank (ink={ink_pct:.3f}%)"
 
     # 4. Verify MIDI export (raw + quantized + transposed)
     mid_raw_res = client.get(f"/api/projects/{pid}/export/midi?transpose=0&quantized=false")

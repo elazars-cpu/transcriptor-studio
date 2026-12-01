@@ -175,11 +175,16 @@ def _populate_voice_part(
     events: List[NoteEvent],
     bpm: float,
     grid_ql: float,
+    bar_beats: float,
     transpose_semitones: int,
     prefer_flats: bool,
     is_drum: bool = False,
 ) -> None:
-    """Quantize NoteEvents into clean, non-overlapping chords/notes inside a music21 Part."""
+    """
+    Quantize NoteEvents into clean, non-overlapping chords/notes inside a music21 Part.
+    Strictly respects measure barlines so every measure is EXACTLY `bar_beats` long
+    (preventing cumulative measure-overstuffing drift between audio playback and sheet music).
+    """
     beat_sec = 60.0 / float(bpm)
     buckets: Dict[float, List[Tuple[int, float, int]]] = defaultdict(list)
 
@@ -192,14 +197,23 @@ def _populate_voice_part(
     sorted_offsets = sorted(buckets.keys())
     for idx, off in enumerate(sorted_offsets):
         group = buckets[off]
-        # Limit max duration so consecutive onsets in the same voice don't cause unreadable overlap
-        next_off = sorted_offsets[idx + 1] if idx + 1 < len(sorted_offsets) else off + 4.0
-        max_slot = max(grid_ql, next_off - off)
+        # Never overlap the next onset AND never cross a measure barline (prevents overstuffed measures!)
+        next_off = sorted_offsets[idx + 1] if idx + 1 < len(sorted_offsets) else off + bar_beats
+        bar_idx = int((off + 1e-6) // bar_beats)
+        bar_end = (bar_idx + 1) * bar_beats
+        remaining_in_bar = max(grid_ql, bar_end - off)
+        max_slot = max(grid_ql, min(next_off - off, remaining_in_bar))
 
         # Deduplicate pitches at same onset
         unique_pitches = sorted({p for p, _, _ in group})
         median_dur = sorted(d for _, d, _ in group)[len(group) // 2]
-        final_dur = _clean_duration_ql(min(median_dur, max_slot), grid_ql)
+        raw_dur = min(median_dur, max_slot)
+        # Snap to clean duration that strictly does NOT exceed max_slot / bar_end
+        clean_values = [v for v in (0.125, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0) if v <= max_slot + 1e-6]
+        final_dur = clean_values[-1] if clean_values else min(raw_dur, remaining_in_bar)
+        # Prefer closest clean value <= max_slot to median_dur
+        if clean_values:
+            final_dur = min(clean_values, key=lambda v: abs(v - raw_dur))
         avg_vel = int(sum(v for _, _, v in group) / len(group))
 
         if is_drum:
@@ -330,7 +344,7 @@ def build_musicxml(
                     rh_part.insert(0.0, meter.TimeSignature(ts_str))
                     lh_part.insert(0.0, meter.TimeSignature(ts_str))
                     if not first_part_inserted:
-                        rh_part.insert(0.0, tempo.MetronomeMark(number=round(bpm)))
+                        rh_part.insert(0.0, tempo.MetronomeMark(number=round(bpm, 2)))
                         if chords:
                             for ch in chords:
                                 off_ql = (ch.measure - 1) * bar_beats
@@ -340,8 +354,8 @@ def build_musicxml(
                                     pass
                         first_part_inserted = True
 
-                    _populate_voice_part(rh_part, rh_notes, bpm, grid_ql, transpose_semitones, prefer_flats)
-                    _populate_voice_part(lh_part, lh_notes, bpm, grid_ql, transpose_semitones, prefer_flats)
+                    _populate_voice_part(rh_part, rh_notes, bpm, grid_ql, bar_beats, transpose_semitones, prefer_flats)
+                    _populate_voice_part(lh_part, lh_notes, bpm, grid_ql, bar_beats, transpose_semitones, prefer_flats)
                     rh_part.makeMeasures(inPlace=True)
                     lh_part.makeMeasures(inPlace=True)
                     rh_part.makeRests(fillGaps=True, inPlace=True)
@@ -368,7 +382,7 @@ def build_musicxml(
             part.insert(0.0, meter.TimeSignature(ts_str))
 
             if not first_part_inserted:
-                part.insert(0.0, tempo.MetronomeMark(number=round(bpm)))
+                part.insert(0.0, tempo.MetronomeMark(number=round(bpm, 2)))
                 if chords and not cfg["is_drum"]:
                     for ch in chords:
                         off_ql = (ch.measure - 1) * bar_beats
@@ -383,6 +397,7 @@ def build_musicxml(
                 stem_notes,
                 bpm=bpm,
                 grid_ql=grid_ql,
+                bar_beats=bar_beats,
                 transpose_semitones=transpose_semitones,
                 prefer_flats=prefer_flats,
                 is_drum=bool(cfg["is_drum"]),
