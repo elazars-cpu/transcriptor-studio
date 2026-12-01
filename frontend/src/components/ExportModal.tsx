@@ -10,6 +10,7 @@ interface ExportModalProps {
   speed: number;
   quantizeGrid: '1/4' | '1/8' | '1/16' | '1/32';
   includeChords: boolean;
+  onRenameTitle: (newTitle: string) => void;
   onClose: () => void;
 }
 
@@ -20,6 +21,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   speed,
   quantizeGrid,
   includeChords,
+  onRenameTitle,
   onClose,
 }) => {
   const [quantizedMidi, setQuantizedMidi] = React.useState(false);
@@ -93,15 +95,31 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             >
               Title Printed on Sheet Music PDF
             </label>
-            <input
-              id="export-pdf-title"
-              type="text"
-              dir="auto"
-              value={pdfTitle}
-              onChange={(e) => setPdfTitle(e.target.value)}
-              placeholder="Enter custom title for the PDF header..."
-              className="w-full rounded-lg border border-slate-700 bg-[#080A10] px-3 py-1.5 text-sm text-white outline-none focus:border-indigo-500"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                id="export-pdf-title"
+                type="text"
+                dir="auto"
+                value={pdfTitle}
+                onChange={(e) => setPdfTitle(e.target.value)}
+                onBlur={() => {
+                  if (pdfTitle.trim() && pdfTitle.trim() !== project.title) {
+                    onRenameTitle(pdfTitle.trim());
+                  }
+                }}
+                placeholder="Enter custom title for the PDF header..."
+                className="flex-1 rounded-lg border border-slate-700 bg-[#080A10] px-3 py-1.5 text-sm text-white outline-none focus:border-indigo-500"
+              />
+              {pdfTitle.trim() && pdfTitle.trim() !== project.title && (
+                <button
+                  type="button"
+                  onClick={() => onRenameTitle(pdfTitle.trim())}
+                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 cursor-pointer"
+                >
+                  Save
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Vector PDF Sheet Music */}

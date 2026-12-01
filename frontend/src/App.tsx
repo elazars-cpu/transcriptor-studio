@@ -337,18 +337,25 @@ export function App() {
     }
   };
 
+  const handleRenameTitle = React.useCallback(
+    async (newTitle: string) => {
+      if (!activeProject) return;
+      const cleaned = newTitle.trim();
+      if (!cleaned || cleaned === activeProject.title) return;
+      try {
+        const updated = await api.updateSettings(activeProject.id, { title: cleaned });
+        setActiveProject((prev) => (prev ? { ...prev, title: updated.title } : prev));
+        refreshProjectList();
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : 'Failed to rename piece');
+      }
+    },
+    [activeProject, refreshProjectList]
+  );
+
   const handleCommitTitle = async () => {
     setEditingTitle(false);
-    if (!activeProject) return;
-    const cleaned = titleDraft.trim();
-    if (!cleaned || cleaned === activeProject.title) return;
-    try {
-      const updated = await api.updateSettings(activeProject.id, { title: cleaned });
-      setActiveProject((prev) => (prev ? { ...prev, title: updated.title } : prev));
-      refreshProjectList();
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to rename piece');
-    }
+    await handleRenameTitle(titleDraft);
   };
 
   const handleStartDemo = async () => {
@@ -491,7 +498,7 @@ export function App() {
           {activeProject && (
             <>
               <div className="hidden h-6 w-px bg-slate-800 md:block" />
-              <div className="hidden min-w-0 flex-col md:flex">
+              <div className="flex min-w-0 flex-col">
                 {editingTitle ? (
                   <form
                     onSubmit={(e) => {
@@ -509,7 +516,7 @@ export function App() {
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') setEditingTitle(false);
                       }}
-                      className="w-56 rounded-md border border-indigo-500 bg-[#0B0E17] px-2 py-0.5 text-sm font-semibold text-white outline-none"
+                      className="w-48 rounded-md border border-indigo-500 bg-[#0B0E17] px-2 py-0.5 text-sm font-semibold text-white outline-none sm:w-56"
                     />
                     <button
                       type="submit"
@@ -527,12 +534,12 @@ export function App() {
                       setTitleDraft(activeProject.title);
                       setEditingTitle(true);
                     }}
-                    className="group inline-flex max-w-[260px] items-center gap-1.5 text-left cursor-pointer"
+                    className="group inline-flex max-w-[260px] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left transition hover:bg-slate-800/80 cursor-pointer"
                   >
                     <span dir="auto" className="truncate text-sm font-semibold text-slate-100 group-hover:text-indigo-200">
                       {activeProject.title}
                     </span>
-                    <Pencil className="h-3 w-3 shrink-0 text-slate-500 opacity-0 transition group-hover:opacity-100" />
+                    <Pencil className="h-3 w-3 shrink-0 text-indigo-400/80 transition group-hover:text-indigo-300" />
                   </button>
                 )}
                 {activeProject.status === 'ready' && (
@@ -851,6 +858,7 @@ export function App() {
           speed={speed}
           quantizeGrid={quantizeGrid}
           includeChords={includeChords}
+          onRenameTitle={(t) => void handleRenameTitle(t)}
           onClose={() => setExportOpen(false)}
         />
       )}

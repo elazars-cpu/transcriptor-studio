@@ -97,9 +97,15 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
     const anchorsRef = React.useRef<CursorAnchor[]>([]);
     const lastFollowedRowTopRef = React.useRef<number>(-9999);
     const userScrollPausedUntilRef = React.useRef<number>(0);
+    const getPlaybackTimeRef = React.useRef(getPlaybackTime);
+    getPlaybackTimeRef.current = getPlaybackTime;
+    const bpmRef = React.useRef(bpm);
+    bpmRef.current = bpm;
+    const autoFollowRef = React.useRef(false);
 
     const [zoom, setZoom] = React.useState(0.95);
     const [autoFollow, setAutoFollow] = React.useState(false); // Free scrolling by default — zero jumping!
+    autoFollowRef.current = autoFollow;
     const [renderError, setRenderError] = React.useState<string | null>(null);
     const [hasAnchors, setHasAnchors] = React.useState(false);
 
@@ -133,7 +139,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
         }
 
         const unitPx = 10 * (osmd.Zoom || 1);
-        const beatSec = 60 / Math.max(30, bpm);
+        const beatSec = 60 / Math.max(30, bpmRef.current);
         const anchors: CursorAnchor[] = [];
         let cumBeats = 0;
 
@@ -236,7 +242,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
 
         // Immediately position the glowing Playhead Liner at the current playback time
         if (anchors.length > 0 && playheadRef.current) {
-          const pos = interpolatePlayhead(anchors, getPlaybackTime());
+          const pos = interpolatePlayhead(anchors, getPlaybackTimeRef.current());
           if (pos) {
             playheadRef.current.style.opacity = '1';
             playheadRef.current.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0)`;
@@ -244,7 +250,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
           }
         }
       },
-      [bpm, getPlaybackTime]
+      []
     );
 
     // Render MusicXML with OSMD (followCursor is strictly FALSE so OSMD never jumps the page!)
@@ -300,58 +306,58 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
     }, [musicXml, zoom, buildCursorAnchors]);
 
     // Position the smooth glowing vertical Playhead Liner directly via GPU transform (60fps, 0 React re-renders!)
-    const positionPlayhead = React.useCallback(
-      (timeSec: number, allowGentleFollow: boolean) => {
-        const el = playheadRef.current;
-        const anchors = anchorsRef.current;
-        if (!el || anchors.length === 0) return;
+    const positionPlayhead = React.useCallback((timeSec: number, allowGentleFollow: boolean) => {
+      const el = playheadRef.current;
+      const anchors = anchorsRef.current;
+      if (!el || anchors.length === 0) return;
 
-        const pos = interpolatePlayhead(anchors, timeSec);
-        if (!pos) return;
+      const pos = interpolatePlayhead(anchors, timeSec);
+      if (!pos) return;
 
-        el.style.opacity = '1';
-        el.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0)`;
-        el.style.height = `${pos.height.toFixed(1)}px`;
+      el.style.opacity = '1';
+      el.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0)`;
+      el.style.height = `${pos.height.toFixed(1)}px`;
 
-        // Optional smooth line-change follow (only when Auto-Follow is ON and user isn't manually scrolling)
-        if (
-          allowGentleFollow &&
-          autoFollow &&
-          performance.now() > userScrollPausedUntilRef.current &&
-          Math.abs(pos.top - lastFollowedRowTopRef.current) > 25
-        ) {
-          lastFollowedRowTopRef.current = pos.top;
-          const scrollParent = paperRef.current?.closest('main');
-          if (scrollParent && containerRef.current) {
-            const parentRect = scrollParent.getBoundingClientRect();
-            const contRect = containerRef.current.getBoundingClientRect();
-            const lineViewportY = contRect.top + pos.top - parentRect.top;
-            // Only smoothly scroll if the active staff line is approaching outside the comfortable middle zone
-            if (lineViewportY < 80 || lineViewportY > parentRect.height - 220) {
-              const targetScrollTop =
-                scrollParent.scrollTop + lineViewportY - Math.round(parentRect.height * 0.3);
-              scrollParent.scrollTo({ top: Math.max(0, targetScrollTop), behavior: 'smooth' });
-            }
+      // Optional smooth line-change follow (only when Auto-Follow is ON and user isn't manually scrolling)
+      if (
+        allowGentleFollow &&
+        autoFollowRef.current &&
+        performance.now() > userScrollPausedUntilRef.current &&
+        Math.abs(pos.top - lastFollowedRowTopRef.current) > 25
+      ) {
+        lastFollowedRowTopRef.current = pos.top;
+        const scrollParent = paperRef.current?.closest('main');
+        if (scrollParent && containerRef.current) {
+          const parentRect = scrollParent.getBoundingClientRect();
+          const contRect = containerRef.current.getBoundingClientRect();
+          const lineViewportY = contRect.top + pos.top - parentRect.top;
+          if (lineViewportY < 80 || lineViewportY > parentRect.height - 220) {
+            const targetScrollTop =
+              scrollParent.scrollTop + lineViewportY - Math.round(parentRect.height * 0.3);
+            scrollParent.scrollTo({ top: Math.max(0, targetScrollTop), behavior: 'smooth' });
           }
         }
-      },
-      [autoFollow]
-    );
-
-    // Smooth 60fps playhead animation loop while playing
-    React.useEffect(() => {
-      if (!isPlaying) {
-        positionPlayhead(currentTime, false);
-        return;
       }
+    }, []);
+
+    // Uninterrupted 60fps playhead animation loop while playing (never restarts on currentTime ticks!)
+    React.useEffect(() => {
+      if (!isPlaying) return;
       let raf = 0;
       const loop = () => {
-        positionPlayhead(getPlaybackTime(), true);
+        positionPlayhead(getPlaybackTimeRef.current(), true);
         raf = requestAnimationFrame(loop);
       };
       raf = requestAnimationFrame(loop);
       return () => cancelAnimationFrame(raf);
-    }, [isPlaying, currentTime, getPlaybackTime, positionPlayhead, hasAnchors]);
+    }, [isPlaying, hasAnchors, positionPlayhead]);
+
+    // Update playhead position when seeking/scrubbing while paused
+    React.useEffect(() => {
+      if (!isPlaying) {
+        positionPlayhead(currentTime, false);
+      }
+    }, [isPlaying, currentTime, hasAnchors, positionPlayhead]);
 
     // Click anywhere on the sheet music to jump the audio & playhead to that exact note/beat!
     const handlePaperClick = (e: React.MouseEvent<HTMLDivElement>) => {
