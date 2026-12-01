@@ -424,9 +424,9 @@ export function App() {
     : '';
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#080A10] text-slate-100">
+    <div className="flex min-h-screen flex-col bg-[#080A10] text-slate-100 lg:h-screen lg:overflow-hidden">
       {/* Top Studio Header Bar (Million-Dollar Clean Layout) */}
-      <header className="sticky top-0 z-30 flex h-15 items-center justify-between gap-3 border-b border-slate-800/80 bg-[#0A0D15]/95 px-4 backdrop-blur-md">
+      <header className="sticky top-0 z-30 flex h-15 shrink-0 items-center justify-between gap-3 border-b border-slate-800/80 bg-[#0A0D15]/95 px-4 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
@@ -557,7 +557,7 @@ export function App() {
       )}
 
       {/* Main Content Shell */}
-      <div className="relative flex flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Collapsible Left Library Drawer */}
         {libraryOpen && (
           <aside className="z-20 flex w-72 shrink-0 flex-col border-r border-slate-800/80 bg-[#0B0E17]">
@@ -655,9 +655,9 @@ export function App() {
             </button>
           </div>
         ) : (
-          <div className="flex flex-1 flex-col overflow-hidden lg:flex-row">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
             {/* Hero Workspace Scroll Area */}
-            <main className="flex-1 overflow-y-auto px-4 pt-4 pb-28 sm:px-6">
+            <main className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-32 sm:px-6">
               <div className="mx-auto flex max-w-5xl flex-col gap-4">
                 <ChordScrubber
                   chords={activeProject.chords}
@@ -680,6 +680,8 @@ export function App() {
                     bpm={activeProject.bpm}
                     currentTime={currentTime}
                     isPlaying={isPlaying}
+                    getPlaybackTime={() => engineRef.current?.getCurrentTime() ?? currentTime}
+                    onSeek={(t) => engineRef.current?.seek(t)}
                     onChangeSelectedStems={setSelectedStems}
                     onChangeQuantize={handleChangeQuantize}
                     onToggleChords={() => setIncludeChords((v) => !v)}

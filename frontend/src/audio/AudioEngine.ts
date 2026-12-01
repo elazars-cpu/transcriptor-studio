@@ -249,6 +249,16 @@ export class StudioAudioEngine {
     this.bpm = bpm;
   }
 
+  getCurrentTime(): number {
+    if (this.isPlaying) {
+      const primary = this.getPrimaryAudioEl();
+      if (primary && !primary.paused && !Number.isNaN(primary.currentTime)) {
+        return primary.currentTime;
+      }
+    }
+    return this.currentTime;
+  }
+
   setMixer(mixer: Record<string, TrackMixerState>): void {
     this.mixer = mixer;
     this.applyMixerGains();

@@ -1,7 +1,22 @@
 import React from 'react';
 import { OpenSheetMusicDisplay } from 'opensheetmusicdisplay';
-import { Loader2, ZoomIn, ZoomOut, Music, Sparkles } from 'lucide-react';
+import {
+  Loader2,
+  ZoomIn,
+  ZoomOut,
+  Music,
+  Sparkles,
+  Crosshair,
+  Unlock,
+} from 'lucide-react';
 import type { StemInfo } from '../types';
+
+interface CursorAnchor {
+  timeSec: number;
+  x: number;
+  top: number;
+  height: number;
+}
 
 interface SheetMusicViewProps {
   musicXml: string | null;
@@ -13,241 +28,477 @@ interface SheetMusicViewProps {
   bpm: number;
   currentTime: number;
   isPlaying: boolean;
+  getPlaybackTime: () => number;
+  onSeek: (timeSec: number) => void;
   onChangeSelectedStems: (stems: string[]) => void;
   onChangeQuantize: (grid: '1/4' | '1/8' | '1/16' | '1/32') => void;
   onToggleChords: () => void;
 }
 
-export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(({
-  musicXml,
-  isLoading,
-  stems,
-  selectedStems,
-  quantizeGrid,
-  includeChords,
-  bpm,
-  currentTime,
-  isPlaying,
-  onChangeSelectedStems,
-  onChangeQuantize,
-  onToggleChords,
-}) => {
-  const containerRef = React.useRef<HTMLDivElement | null>(null);
-  const osmdRef = React.useRef<OpenSheetMusicDisplay | null>(null);
-  const renderQueueRef = React.useRef<Promise<void>>(Promise.resolve());
-  const lastStepRef = React.useRef<number>(-1);
-  const [zoom, setZoom] = React.useState(0.95);
-  const [renderError, setRenderError] = React.useState<string | null>(null);
+function interpolatePlayhead(anchors: CursorAnchor[], timeSec: number): CursorAnchor | null {
+  if (anchors.length === 0) return null;
+  if (timeSec <= anchors[0].timeSec) return anchors[0];
+  const last = anchors[anchors.length - 1];
+  if (timeSec >= last.timeSec) return last;
 
-  const activeStemsWithNotes = React.useMemo(
-    () => stems.filter((s) => s.note_count > 0),
-    [stems]
-  );
+  // Binary search for largest index with anchors[lo].timeSec <= timeSec
+  let lo = 0;
+  let hi = anchors.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (anchors[mid].timeSec <= timeSec) lo = mid;
+    else hi = mid;
+  }
 
-  // Render MusicXML with OpenSheetMusicDisplay (serialized queue prevents concurrent load/render races)
-  React.useEffect(() => {
-    if (!containerRef.current || !musicXml) return;
-    let cancelled = false;
-    setRenderError(null);
+  const a = anchors[lo];
+  const b = anchors[hi];
+  const dt = b.timeSec - a.timeSec;
+  if (dt <= 0.001) return a;
 
-    renderQueueRef.current = renderQueueRef.current.then(async () => {
-      if (cancelled || !containerRef.current) return;
-      try {
-        if (!osmdRef.current) {
-          osmdRef.current = new OpenSheetMusicDisplay(containerRef.current, {
-            autoResize: true,
-            backend: 'svg',
-            drawTitle: true,
-            drawComposer: true,
-            drawCredits: false,
-            drawPartNames: true,
-            drawMeasureNumbers: true,
-            drawTimeSignatures: true,
-            followCursor: true,
-            cursorsOptions: [
-              {
-                type: 0,
-                color: '#06B6D4',
-                alpha: 0.42,
-                follow: true,
-              },
-            ],
-          });
-        }
-        const osmd = osmdRef.current;
-        if (!osmd) return;
-        await osmd.load(musicXml);
-        if (cancelled) return;
-        osmd.Zoom = zoom;
-        osmd.render();
-        lastStepRef.current = -1;
-        if (osmd.cursor) {
-          osmd.cursor.show();
-          osmd.cursor.reset();
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setRenderError(err instanceof Error ? err.message : 'Unable to render MusicXML');
-        }
-      }
-    });
+  const frac = Math.max(0, Math.min(1, (timeSec - a.timeSec) / dt));
 
-    return () => {
-      cancelled = true;
+  // Same staff system row -> smoothly glide X across the measure/beat!
+  if (Math.abs(b.top - a.top) < 20 && b.x >= a.x) {
+    return {
+      timeSec,
+      x: a.x + (b.x - a.x) * frac,
+      top: a.top,
+      height: a.height,
     };
-  }, [musicXml, zoom]);
+  }
 
-  // Synchronize OSMD cursor smoothly with audio currentTime (only on 16th-note step crossings!)
-  React.useEffect(() => {
-    const osmd = osmdRef.current;
-    if (!osmd || !osmd.cursor || !osmd.Sheet) return;
-    const cursor = osmd.cursor;
-    if (!cursor.iterator) return;
+  // End of staff line -> glide gently rightward before wrapping to next line
+  const prevSameRow = lo > 0 && Math.abs(anchors[lo - 1].top - a.top) < 20 ? anchors[lo - 1] : null;
+  const estStepPx = prevSameRow ? Math.min(90, Math.max(18, a.x - prevSameRow.x)) : 32;
+  return {
+    timeSec,
+    x: a.x + estStepPx * frac,
+    top: a.top,
+    height: a.height,
+  };
+}
 
-    const beatSec = 60 / Math.max(30, bpm);
-    const step16 = Math.floor(currentTime / (beatSec * 0.25));
-    if (step16 === lastStepRef.current && currentTime > 0.05) return;
-    lastStepRef.current = step16;
+export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
+  ({
+    musicXml,
+    isLoading,
+    stems,
+    selectedStems,
+    quantizeGrid,
+    includeChords,
+    bpm,
+    currentTime,
+    isPlaying,
+    getPlaybackTime,
+    onSeek,
+    onChangeSelectedStems,
+    onChangeQuantize,
+    onToggleChords,
+  }) => {
+    const paperRef = React.useRef<HTMLDivElement | null>(null);
+    const containerRef = React.useRef<HTMLDivElement | null>(null);
+    const playheadRef = React.useRef<HTMLDivElement | null>(null);
+    const osmdRef = React.useRef<OpenSheetMusicDisplay | null>(null);
+    const renderQueueRef = React.useRef<Promise<void>>(Promise.resolve());
+    const anchorsRef = React.useRef<CursorAnchor[]>([]);
+    const lastFollowedRowTopRef = React.useRef<number>(-9999);
+    const userScrollPausedUntilRef = React.useRef<number>(0);
 
-    // OSMD RealValue is in whole notes (1 whole note = 4 quarter beats)
-    const targetWholeNotes = currentTime / (beatSec * 4);
+    const [zoom, setZoom] = React.useState(0.95);
+    const [autoFollow, setAutoFollow] = React.useState(false); // Free scrolling by default — zero jumping!
+    const [renderError, setRenderError] = React.useState<string | null>(null);
+    const [hasAnchors, setHasAnchors] = React.useState(false);
 
-    try {
-      const curVal = cursor.iterator.currentTimeStamp?.RealValue ?? 0;
-      if (targetWholeNotes < curVal - 0.02 || currentTime <= 0.05) {
-        cursor.reset();
-      }
-      let guard = 0;
-      while (
-        !cursor.iterator.EndReached &&
-        (cursor.iterator.currentTimeStamp?.RealValue ?? 0) < targetWholeNotes - 0.01 &&
-        guard < 120
-      ) {
-        cursor.next();
-        guard++;
-      }
-      if (isPlaying) {
-        cursor.show();
-      }
-    } catch {
-      // ignore cursor boundary edge cases
-    }
-  }, [currentTime, bpm, isPlaying]);
+    const activeStemsWithNotes = React.useMemo(
+      () => stems.filter((s) => s.note_count > 0),
+      [stems]
+    );
 
-  return (
-    <div className="flex flex-col gap-3">
-      {/* Compact Score Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-[#0E121D]/85 px-3 py-2">
-        {/* Part filter pills */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onChangeSelectedStems([])}
-            className={`rounded-lg px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-              selectedStems.length === 0
-                ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/50'
-                : 'bg-slate-800/70 text-slate-400 hover:text-white'
-            }`}
-          >
-            Full Score
-          </button>
-          {activeStemsWithNotes.map((s) => {
-            const active = selectedStems.length === 1 && selectedStems[0] === s.name;
-            return (
-              <button
-                key={s.name}
-                type="button"
-                onClick={() => onChangeSelectedStems(active ? [] : [s.name])}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                  active
-                    ? 'bg-slate-700 text-white ring-1 ring-slate-500'
-                    : 'bg-slate-800/60 text-slate-400 hover:text-slate-100'
-                }`}
-              >
-                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.color }} />
-                {s.label}
-              </button>
-            );
-          })}
-        </div>
+    // Detect manual user scroll on the parent scroll container so Auto-Follow NEVER fights the user!
+    React.useEffect(() => {
+      const pauseAutoFollowBriefly = () => {
+        userScrollPausedUntilRef.current = performance.now() + 4500;
+      };
+      window.addEventListener('wheel', pauseAutoFollowBriefly, { passive: true });
+      window.addEventListener('touchmove', pauseAutoFollowBriefly, { passive: true });
+      return () => {
+        window.removeEventListener('wheel', pauseAutoFollowBriefly);
+        window.removeEventListener('touchmove', pauseAutoFollowBriefly);
+      };
+    }, []);
 
-        {/* Engraving Controls: Quantize, Chords, Zoom */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 rounded-lg bg-[#080A10] px-2 py-1 text-[11px] text-slate-400">
-            <span>Grid</span>
-            <select
-              aria-label="Quantization grid"
-              value={quantizeGrid}
-              onChange={(e) =>
-                onChangeQuantize(e.target.value as '1/4' | '1/8' | '1/16' | '1/32')
+    // Extract exact pixel coordinates for every musical timestamp in the rendered score
+    const buildCursorAnchors = React.useCallback(
+      (osmd: OpenSheetMusicDisplay) => {
+        const container = containerRef.current;
+        const cursor = osmd.cursor;
+        if (!container || !cursor) return;
+
+        const beatSec = 60 / Math.max(30, bpm);
+        const containerRect = container.getBoundingClientRect();
+        const anchors: CursorAnchor[] = [];
+
+        try {
+          cursor.show();
+          cursor.reset();
+          let guard = 0;
+          while (!cursor.iterator.EndReached && guard < 4000) {
+            const rv = cursor.iterator.currentTimeStamp?.RealValue ?? 0;
+            const timeSec = rv * 4 * beatSec;
+            const img = cursor.cursorElement;
+            if (img) {
+              const r = img.getBoundingClientRect();
+              if (r.height > 4) {
+                const x = r.left - containerRect.left + r.width * 0.35;
+                const top = r.top - containerRect.top;
+                const height = Math.max(40, r.height);
+                const prev = anchors[anchors.length - 1];
+                if (!prev || Math.abs(timeSec - prev.timeSec) > 0.005) {
+                  anchors.push({ timeSec, x, top, height });
+                }
               }
-              className="bg-transparent font-mono-num font-semibold text-slate-200 outline-none cursor-pointer"
-            >
-              <option value="1/4" className="bg-slate-900">1/4</option>
-              <option value="1/8" className="bg-slate-900">1/8</option>
-              <option value="1/16" className="bg-slate-900">1/16</option>
-              <option value="1/32" className="bg-slate-900">1/32</option>
-            </select>
-          </div>
+            }
+            cursor.next();
+            guard++;
+          }
+          // Hide OSMD's native jerky cursor permanently — our smooth GPU Playhead Liner takes over!
+          cursor.hide();
+        } catch {
+          // ignore cursor traversal edge cases
+        }
 
-          <button
-            type="button"
-            onClick={onToggleChords}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-              includeChords
-                ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/40'
-                : 'bg-slate-800/70 text-slate-400 hover:text-white'
-            }`}
-          >
-            <Sparkles className="h-3 w-3" />
-            Chords
-          </button>
+        anchorsRef.current = anchors;
+        setHasAnchors(anchors.length > 0);
+        lastFollowedRowTopRef.current = -9999;
+      },
+      [bpm]
+    );
 
-          <div className="flex items-center gap-1 rounded-lg bg-[#080A10] p-0.5">
+    // Render MusicXML with OSMD (followCursor is strictly FALSE so OSMD never jumps the page!)
+    React.useEffect(() => {
+      if (!containerRef.current || !musicXml) return;
+      let cancelled = false;
+      setRenderError(null);
+
+      renderQueueRef.current = renderQueueRef.current.then(async () => {
+        if (cancelled || !containerRef.current) return;
+        try {
+          if (!osmdRef.current) {
+            osmdRef.current = new OpenSheetMusicDisplay(containerRef.current, {
+              autoResize: false,
+              backend: 'svg',
+              drawTitle: true,
+              drawComposer: true,
+              drawCredits: false,
+              drawPartNames: true,
+              drawMeasureNumbers: true,
+              drawTimeSignatures: true,
+              followCursor: false,
+              cursorsOptions: [
+                {
+                  type: 0,
+                  color: '#06B6D4',
+                  alpha: 0.0,
+                  follow: false,
+                },
+              ],
+            });
+          }
+          const osmd = osmdRef.current;
+          if (!osmd) return;
+          await osmd.load(musicXml);
+          if (cancelled) return;
+          osmd.Zoom = zoom;
+          osmd.render();
+          // Let SVG layout flush cleanly before measuring exact note coordinates
+          requestAnimationFrame(() => {
+            if (!cancelled) buildCursorAnchors(osmd);
+          });
+        } catch (err) {
+          if (!cancelled) {
+            setRenderError(err instanceof Error ? err.message : 'Unable to render MusicXML');
+          }
+        }
+      });
+
+      return () => {
+        cancelled = true;
+      };
+    }, [musicXml, zoom, buildCursorAnchors]);
+
+    // Position the smooth glowing vertical Playhead Liner directly via GPU transform (60fps, 0 React re-renders!)
+    const positionPlayhead = React.useCallback(
+      (timeSec: number, allowGentleFollow: boolean) => {
+        const el = playheadRef.current;
+        const anchors = anchorsRef.current;
+        if (!el || anchors.length === 0) return;
+
+        const pos = interpolatePlayhead(anchors, timeSec);
+        if (!pos) return;
+
+        el.style.opacity = '1';
+        el.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0)`;
+        el.style.height = `${pos.height.toFixed(1)}px`;
+
+        // Optional smooth line-change follow (only when Auto-Follow is ON and user isn't manually scrolling)
+        if (
+          allowGentleFollow &&
+          autoFollow &&
+          performance.now() > userScrollPausedUntilRef.current &&
+          Math.abs(pos.top - lastFollowedRowTopRef.current) > 25
+        ) {
+          lastFollowedRowTopRef.current = pos.top;
+          const scrollParent = paperRef.current?.closest('main');
+          if (scrollParent && containerRef.current) {
+            const parentRect = scrollParent.getBoundingClientRect();
+            const contRect = containerRef.current.getBoundingClientRect();
+            const lineViewportY = contRect.top + pos.top - parentRect.top;
+            // Only smoothly scroll if the active staff line is approaching outside the comfortable middle zone
+            if (lineViewportY < 80 || lineViewportY > parentRect.height - 220) {
+              const targetScrollTop =
+                scrollParent.scrollTop + lineViewportY - Math.round(parentRect.height * 0.3);
+              scrollParent.scrollTo({ top: Math.max(0, targetScrollTop), behavior: 'smooth' });
+            }
+          }
+        }
+      },
+      [autoFollow]
+    );
+
+    // Smooth 60fps playhead animation loop while playing
+    React.useEffect(() => {
+      if (!isPlaying) {
+        positionPlayhead(currentTime, false);
+        return;
+      }
+      let raf = 0;
+      const loop = () => {
+        positionPlayhead(getPlaybackTime(), true);
+        raf = requestAnimationFrame(loop);
+      };
+      raf = requestAnimationFrame(loop);
+      return () => cancelAnimationFrame(raf);
+    }, [isPlaying, currentTime, getPlaybackTime, positionPlayhead, hasAnchors]);
+
+    // Click anywhere on the sheet music to jump the audio & playhead to that exact note/beat!
+    const handlePaperClick = (e: React.MouseEvent<HTMLDivElement>) => {
+      const container = containerRef.current;
+      const anchors = anchorsRef.current;
+      if (!container || anchors.length === 0) return;
+
+      const rect = container.getBoundingClientRect();
+      const clickX = e.clientX - rect.left;
+      const clickY = e.clientY - rect.top;
+
+      // Find nearest anchor prioritizing the staff system row the user clicked on
+      let best: CursorAnchor | null = null;
+      let bestDist = Infinity;
+      for (const a of anchors) {
+        const withinRow = clickY >= a.top - 24 && clickY <= a.top + a.height + 24;
+        const dy = withinRow ? 0 : Math.abs(clickY - (a.top + a.height * 0.5)) * 6;
+        const dx = Math.abs(clickX - a.x);
+        const dist = dx + dy;
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = a;
+        }
+      }
+
+      if (best && bestDist < 260) {
+        onSeek(best.timeSec);
+        positionPlayhead(best.timeSec, false);
+      }
+    };
+
+    // One-click jump to center the active playhead line
+    const handleCenterOnPlayhead = () => {
+      const pos = interpolatePlayhead(anchorsRef.current, getPlaybackTime());
+      const scrollParent = paperRef.current?.closest('main');
+      if (!pos || !scrollParent || !containerRef.current) return;
+      const parentRect = scrollParent.getBoundingClientRect();
+      const contRect = containerRef.current.getBoundingClientRect();
+      const lineViewportY = contRect.top + pos.top - parentRect.top;
+      scrollParent.scrollTo({
+        top: Math.max(0, scrollParent.scrollTop + lineViewportY - Math.round(parentRect.height * 0.3)),
+        behavior: 'smooth',
+      });
+    };
+
+    return (
+      <div className="flex flex-col gap-3">
+        {/* Compact Score Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-[#0E121D]/85 px-3 py-2">
+          {/* Part filter pills */}
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              aria-label="Zoom out"
-              onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.1).toFixed(2)))}
-              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              onClick={() => onChangeSelectedStems([])}
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                selectedStems.length === 0
+                  ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/50'
+                  : 'bg-slate-800/70 text-slate-400 hover:text-white'
+              }`}
             >
-              <ZoomOut className="h-3.5 w-3.5" />
+              Full Score
             </button>
-            <span className="w-10 text-center font-mono-num text-[11px] text-slate-300">
-              {Math.round(zoom * 100)}%
-            </span>
+            {activeStemsWithNotes.map((s) => {
+              const active = selectedStems.length === 1 && selectedStems[0] === s.name;
+              return (
+                <button
+                  key={s.name}
+                  type="button"
+                  onClick={() => onChangeSelectedStems(active ? [] : [s.name])}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                    active
+                      ? 'bg-slate-700 text-white ring-1 ring-slate-500'
+                      : 'bg-slate-800/60 text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.color }} />
+                  {s.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Engraving & Scroll Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Free Scroll vs Gentle Auto-Follow Toggle */}
             <button
               type="button"
-              aria-label="Zoom in"
-              onClick={() => setZoom((z) => Math.min(1.4, +(z + 0.1).toFixed(2)))}
-              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              onClick={() => {
+                setAutoFollow((v) => {
+                  const next = !v;
+                  if (next) {
+                    userScrollPausedUntilRef.current = 0;
+                    lastFollowedRowTopRef.current = -9999;
+                  }
+                  return next;
+                });
+              }}
+              title={
+                autoFollow
+                  ? 'Auto-Follow ON (gently follows line changes, pauses when you scroll manually)'
+                  : 'Free Scroll Mode (100% unrestricted scrolling — page never jumps)'
+              }
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                autoFollow
+                  ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/50'
+                  : 'bg-slate-800/70 text-slate-300 hover:text-white'
+              }`}
             >
-              <ZoomIn className="h-3.5 w-3.5" />
+              {autoFollow ? <Crosshair className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+              {autoFollow ? 'Auto-Follow' : 'Free Scroll'}
             </button>
-          </div>
-        </div>
-      </div>
 
-      {/* Publication-Grade Floating Warm-White Sheet Music Paper */}
-      <div className="score-paper relative min-h-[520px] rounded-2xl p-6 sm:p-8">
-        {isLoading && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[#FAFAF8]/80 backdrop-blur-xs">
-            <div className="flex items-center gap-2.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg">
-              <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-              Engraving crisp sheet music...
+            <button
+              type="button"
+              onClick={handleCenterOnPlayhead}
+              title="Scroll to current audio position in the score"
+              className="rounded-lg bg-slate-800/70 px-2 py-1 text-[11px] font-medium text-cyan-300 transition hover:bg-slate-700 cursor-pointer"
+            >
+              Find Playhead
+            </button>
+
+            <div className="flex items-center gap-1 rounded-lg bg-[#080A10] px-2 py-1 text-[11px] text-slate-400">
+              <span>Grid</span>
+              <select
+                aria-label="Quantization grid"
+                value={quantizeGrid}
+                onChange={(e) =>
+                  onChangeQuantize(e.target.value as '1/4' | '1/8' | '1/16' | '1/32')
+                }
+                className="bg-transparent font-mono-num font-semibold text-slate-200 outline-none cursor-pointer"
+              >
+                <option value="1/4" className="bg-slate-900">1/4</option>
+                <option value="1/8" className="bg-slate-900">1/8</option>
+                <option value="1/16" className="bg-slate-900">1/16</option>
+                <option value="1/32" className="bg-slate-900">1/32</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={onToggleChords}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                includeChords
+                  ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/40'
+                  : 'bg-slate-800/70 text-slate-400 hover:text-white'
+              }`}
+            >
+              <Sparkles className="h-3 w-3" />
+              Chords
+            </button>
+
+            <div className="flex items-center gap-1 rounded-lg bg-[#080A10] p-0.5">
+              <button
+                type="button"
+                aria-label="Zoom out"
+                onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.1).toFixed(2)))}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="w-10 text-center font-mono-num text-[11px] text-slate-300">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                aria-label="Zoom in"
+                onClick={() => setZoom((z) => Math.min(1.4, +(z + 0.1).toFixed(2)))}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
-        )}
+        </div>
 
-        {renderError ? (
-          <div className="flex min-h-[360px] flex-col items-center justify-center text-center text-slate-600">
-            <Music className="h-10 w-10 text-slate-400" />
-            <p className="mt-3 text-sm font-semibold">Sheet Music Engraving Issue</p>
-            <p className="mt-1 text-xs text-slate-500">{renderError}</p>
-          </div>
-        ) : (
-          <div ref={containerRef} className="w-full overflow-x-auto" />
-        )}
+        {/* Publication-Grade Floating Warm-White Sheet Music Paper */}
+        <div
+          ref={paperRef}
+          className="score-paper relative min-h-[520px] rounded-2xl p-6 sm:p-8"
+        >
+          {isLoading && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[#FAFAF8]/80 backdrop-blur-xs">
+              <div className="flex items-center gap-2.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg">
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+                Engraving crisp sheet music...
+              </div>
+            </div>
+          )}
+
+          {renderError ? (
+            <div className="flex min-h-[360px] flex-col items-center justify-center text-center text-slate-600">
+              <Music className="h-10 w-10 text-slate-400" />
+              <p className="mt-3 text-sm font-semibold">Sheet Music Engraving Issue</p>
+              <p className="mt-1 text-xs text-slate-500">{renderError}</p>
+            </div>
+          ) : (
+            <div
+              onClick={handlePaperClick}
+              title="Click any measure or note to jump playback directly there"
+              className="relative w-full cursor-pointer overflow-x-auto"
+            >
+              {/* OSMD Engraved Vector Score */}
+              <div ref={containerRef} className="w-full" />
+
+              {/* Smooth 60fps Glowing Vertical Playhead Liner */}
+              <div
+                ref={playheadRef}
+                aria-hidden="true"
+                style={{ opacity: 0, willChange: 'transform' }}
+                className="pointer-events-none absolute top-0 left-0 z-10 w-[3px] -ml-[1.5px] rounded-full bg-gradient-to-b from-cyan-400 via-indigo-500 to-cyan-400 shadow-[0_0_14px_rgba(6,182,212,0.85)]"
+              >
+                {/* Top playhead cap diamond */}
+                <span className="absolute -top-2 -left-[4.5px] h-3 w-3 rotate-45 rounded-[2px] border border-white bg-cyan-400 shadow-[0_0_10px_rgba(6,182,212,0.9)]" />
+                {/* Soft trailing highlight aura behind the liner */}
+                <span className="absolute inset-y-0 -left-2 w-5 rounded bg-cyan-400/12" />
+              </div>
+            </div>
+          )}
+        </div>
       </div>
-    </div>
-  );
-});
+    );
+  }
+);
