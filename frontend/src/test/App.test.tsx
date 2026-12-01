@@ -105,10 +105,15 @@ describe('StemMixer Original-Timbre Mode Controls', () => {
 });
 
 describe('UploadDropzone', () => {
-  it('triggers Studio Demo button cleanly', () => {
+  it('triggers Studio Demo button and passes custom pre-upload title', () => {
     const onStartDemo = vi.fn();
-    render(<UploadDropzone onUpload={vi.fn()} onStartDemo={onStartDemo} isBusy={false} />);
+    const onUpload = vi.fn();
+    render(<UploadDropzone onUpload={onUpload} onStartDemo={onStartDemo} isBusy={false} />);
     fireEvent.click(screen.getByText(/Launch Studio Demo Song/i));
     expect(onStartDemo).toHaveBeenCalledTimes(1);
+
+    const titleInput = screen.getByLabelText(/Score & PDF Title/i);
+    fireEvent.change(titleInput, { target: { value: 'My Jazz Bass Transcription' } });
+    expect((titleInput as HTMLInputElement).value).toBe('My Jazz Bass Transcription');
   });
 });

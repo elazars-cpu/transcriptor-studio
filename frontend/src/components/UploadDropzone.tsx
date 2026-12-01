@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 
 interface UploadDropzoneProps {
-  onUpload: (file: File, useDemucs: boolean, soloInstrument: string) => void;
+  onUpload: (file: File, useDemucs: boolean, soloInstrument: string, customTitle?: string) => void;
   onStartDemo: () => void;
   isBusy: boolean;
 }
@@ -32,11 +32,13 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
 }) => {
   const [dragging, setDragging] = React.useState(false);
   const [instrumentMode, setInstrumentMode] = React.useState<string>('auto');
+  const [customTitle, setCustomTitle] = React.useState<string>('');
   const inputRef = React.useRef<HTMLInputElement | null>(null);
 
   const handleFiles = (files: FileList | null) => {
     if (!files || files.length === 0 || isBusy) return;
-    onUpload(files[0], true, instrumentMode);
+    const trimmed = customTitle.trim();
+    onUpload(files[0], true, instrumentMode, trimmed || undefined);
   };
 
   return (
@@ -104,6 +106,28 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
           <p className="mt-1 text-xs text-slate-400">
             Supports MP3, WAV, FLAC, M4A, OGG • Processed 100% locally on your machine
           </p>
+
+          {/* Optional Pre-Upload Custom Score Title */}
+          <div
+            className="mx-auto mt-5 w-full max-w-md"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <label
+              htmlFor="custom-score-title"
+              className="mb-1 block text-left text-[11px] font-medium text-slate-400"
+            >
+              Score &amp; PDF Title (optional — defaults to filename)
+            </label>
+            <input
+              id="custom-score-title"
+              type="text"
+              dir="auto"
+              value={customTitle}
+              onChange={(e) => setCustomTitle(e.target.value)}
+              placeholder="e.g. Autumn Leaves — Bass Line"
+              className="w-full rounded-xl border border-slate-700/80 bg-[#0A0D15] px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/25"
+            />
+          </div>
 
           {/* Klangio-Style Recording / Instrument Mode Selector */}
           <div

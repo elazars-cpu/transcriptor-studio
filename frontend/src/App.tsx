@@ -8,6 +8,8 @@ import {
   X,
   Music2,
   AlertCircle,
+  Pencil,
+  Check,
 } from 'lucide-react';
 import { api } from './api/client';
 import { StudioAudioEngine } from './audio/AudioEngine';
@@ -73,6 +75,8 @@ export function App() {
   const [musicXml, setMusicXml] = React.useState<string | null>(null);
   const [xmlLoading, setXmlLoading] = React.useState(false);
   const [savingNotes, setSavingNotes] = React.useState(false);
+  const [editingTitle, setEditingTitle] = React.useState(false);
+  const [titleDraft, setTitleDraft] = React.useState('');
 
   const engineRef = React.useRef<StudioAudioEngine | null>(null);
   const sseRef = React.useRef<EventSource | null>(null);
@@ -226,7 +230,7 @@ export function App() {
     [hydrateReadyProject, refreshProjectList, stopProgressWatchers]
   );
 
-  // Fetch engraved MusicXML whenever active project / stems / transpose / quantize / chords change
+  // Fetch engraved MusicXML whenever active project / title / stems / transpose / quantize / chords change
   React.useEffect(() => {
     if (!activeProject || activeProject.status !== 'ready') {
       setMusicXml(null);
@@ -254,7 +258,16 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeProject?.id, activeProject?.status, activeProject?.notes, selectedStems, transpose, quantizeGrid, includeChords]);
+  }, [
+    activeProject?.id,
+    activeProject?.status,
+    activeProject?.title,
+    activeProject?.notes,
+    selectedStems,
+    transpose,
+    quantizeGrid,
+    includeChords,
+  ]);
 
   // Sync audio controls to AudioEngine
   React.useEffect(() => {
@@ -304,18 +317,37 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeProject, isPlaying]);
 
-  const handleUpload = async (file: File, useDemucs: boolean, soloInstrument: string) => {
+  const handleUpload = async (
+    file: File,
+    useDemucs: boolean,
+    soloInstrument: string,
+    customTitle?: string
+  ) => {
     setIsBusy(true);
     setErrorBanner(null);
     engineRef.current?.stop();
     try {
-      const meta = await api.uploadAudio(file, undefined, useDemucs, soloInstrument);
+      const meta = await api.uploadAudio(file, customTitle, useDemucs, soloInstrument);
       await refreshProjectList();
       await openProjectById(meta.id);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Audio upload failed');
     } finally {
       setIsBusy(false);
+    }
+  };
+
+  const handleCommitTitle = async () => {
+    setEditingTitle(false);
+    if (!activeProject) return;
+    const cleaned = titleDraft.trim();
+    if (!cleaned || cleaned === activeProject.title) return;
+    try {
+      const updated = await api.updateSettings(activeProject.id, { title: cleaned });
+      setActiveProject((prev) => (prev ? { ...prev, title: updated.title } : prev));
+      refreshProjectList();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to rename piece');
     }
   };
 
@@ -460,9 +492,49 @@ export function App() {
             <>
               <div className="hidden h-6 w-px bg-slate-800 md:block" />
               <div className="hidden min-w-0 flex-col md:flex">
-                <span className="max-w-[240px] truncate text-sm font-semibold text-slate-100">
-                  {activeProject.title}
-                </span>
+                {editingTitle ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleCommitTitle();
+                    }}
+                    className="flex items-center gap-1"
+                  >
+                    <input
+                      autoFocus
+                      dir="auto"
+                      value={titleDraft}
+                      onChange={(e) => setTitleDraft(e.target.value)}
+                      onBlur={() => void handleCommitTitle()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setEditingTitle(false);
+                      }}
+                      className="w-56 rounded-md border border-indigo-500 bg-[#0B0E17] px-2 py-0.5 text-sm font-semibold text-white outline-none"
+                    />
+                    <button
+                      type="submit"
+                      aria-label="Save title"
+                      className="rounded p-1 text-emerald-400 hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    title="Click to rename piece (updates Sheet Music & PDF title)"
+                    onClick={() => {
+                      setTitleDraft(activeProject.title);
+                      setEditingTitle(true);
+                    }}
+                    className="group inline-flex max-w-[260px] items-center gap-1.5 text-left cursor-pointer"
+                  >
+                    <span dir="auto" className="truncate text-sm font-semibold text-slate-100 group-hover:text-indigo-200">
+                      {activeProject.title}
+                    </span>
+                    <Pencil className="h-3 w-3 shrink-0 text-slate-500 opacity-0 transition group-hover:opacity-100" />
+                  </button>
+                )}
                 {activeProject.status === 'ready' && (
                   <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
                     <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono-num text-slate-300">

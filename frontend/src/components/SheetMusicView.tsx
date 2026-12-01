@@ -135,7 +135,6 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
         if (!container || !cursor) return;
 
         const beatSec = 60 / Math.max(30, bpm);
-        const containerRect = container.getBoundingClientRect();
         const anchors: CursorAnchor[] = [];
 
         try {
@@ -147,14 +146,31 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
             const timeSec = rv * 4 * beatSec;
             const img = cursor.cursorElement;
             if (img) {
-              const r = img.getBoundingClientRect();
-              if (r.height > 4) {
-                const x = r.left - containerRect.left + r.width * 0.35;
-                const top = r.top - containerRect.top;
-                const height = Math.max(40, r.height);
+              // Read OSMD's synchronously written inline CSS pixel coordinates (never fails on unloaded <img>!)
+              const styleLeft = parseFloat(img.style.left || '');
+              const styleTop = parseFloat(img.style.top || '');
+              const styleHeight = parseFloat(img.style.height || '');
+              const styleWidth = parseFloat(img.style.width || '0');
+
+              let x = Number.isFinite(styleLeft) ? styleLeft + (Number.isFinite(styleWidth) ? styleWidth * 0.35 : 0) : NaN;
+              let top = Number.isFinite(styleTop) ? styleTop : NaN;
+              let height = Number.isFinite(styleHeight) && styleHeight > 4 ? styleHeight : NaN;
+
+              // Fallback to DOM bounding rect if inline styles are absent
+              if (!Number.isFinite(x) || !Number.isFinite(top) || !Number.isFinite(height)) {
+                const containerRect = container.getBoundingClientRect();
+                const r = img.getBoundingClientRect();
+                if (r.height > 4) {
+                  x = r.left - containerRect.left + r.width * 0.35;
+                  top = r.top - containerRect.top;
+                  height = r.height;
+                }
+              }
+
+              if (Number.isFinite(x) && Number.isFinite(top) && Number.isFinite(height)) {
                 const prev = anchors[anchors.length - 1];
-                if (!prev || Math.abs(timeSec - prev.timeSec) > 0.005) {
-                  anchors.push({ timeSec, x, top, height });
+                if (!prev || Math.abs(timeSec - prev.timeSec) > 0.004) {
+                  anchors.push({ timeSec, x, top, height: Math.max(44, height) });
                 }
               }
             }
@@ -167,11 +183,44 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
           // ignore cursor traversal edge cases
         }
 
+        // Secondary mathematical fallback via OSMD GraphicSheet MeasureList if cursorElement yielded 0 anchors
+        if (anchors.length === 0 && osmd.GraphicSheet?.MeasureList) {
+          const unitPx = 10 * (osmd.Zoom || 1);
+          const mList = osmd.GraphicSheet.MeasureList;
+          for (let mIdx = 0; mIdx < mList.length; mIdx++) {
+            const firstStaff = mList[mIdx]?.[0];
+            if (!firstStaff) continue;
+            const sys = firstStaff.ParentMusicSystem;
+            const sysTop = (sys?.PositionAndShape?.AbsolutePosition?.y ?? firstStaff.PositionAndShape.AbsolutePosition.y) * unitPx;
+            const sysH = Math.max(56, (sys?.PositionAndShape?.Size?.height ?? 6) * unitPx);
+            const entries = firstStaff.staffEntries || [];
+            for (const se of entries) {
+              const rv = se.getAbsoluteTimestamp()?.RealValue ?? 0;
+              const timeSec = rv * 4 * beatSec;
+              const x = (se.PositionAndShape?.AbsolutePosition?.x ?? 0) * unitPx;
+              const prev = anchors[anchors.length - 1];
+              if (!prev || Math.abs(timeSec - prev.timeSec) > 0.004) {
+                anchors.push({ timeSec, x, top: sysTop, height: sysH });
+              }
+            }
+          }
+        }
+
         anchorsRef.current = anchors;
         setHasAnchors(anchors.length > 0);
         lastFollowedRowTopRef.current = -9999;
+
+        // Immediately show the Playhead Liner at the current playback position!
+        if (anchors.length > 0 && playheadRef.current) {
+          const pos = interpolatePlayhead(anchors, getPlaybackTime());
+          if (pos) {
+            playheadRef.current.style.opacity = '1';
+            playheadRef.current.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0)`;
+            playheadRef.current.style.height = `${pos.height.toFixed(1)}px`;
+          }
+        }
       },
-      [bpm]
+      [bpm, getPlaybackTime]
     );
 
     // Render MusicXML with OSMD (followCursor is strictly FALSE so OSMD never jumps the page!)
@@ -198,7 +247,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
                 {
                   type: 0,
                   color: '#06B6D4',
-                  alpha: 0.0,
+                  alpha: 0.4,
                   follow: false,
                 },
               ],
