@@ -34,6 +34,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(({
 }) => {
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const osmdRef = React.useRef<OpenSheetMusicDisplay | null>(null);
+  const renderQueueRef = React.useRef<Promise<void>>(Promise.resolve());
   const lastStepRef = React.useRef<number>(-1);
   const [zoom, setZoom] = React.useState(0.95);
   const [renderError, setRenderError] = React.useState<string | null>(null);
@@ -43,15 +44,16 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(({
     [stems]
   );
 
-  // Render MusicXML with OpenSheetMusicDisplay
+  // Render MusicXML with OpenSheetMusicDisplay (serialized queue prevents concurrent load/render races)
   React.useEffect(() => {
     if (!containerRef.current || !musicXml) return;
     let cancelled = false;
     setRenderError(null);
 
-    const mount = async () => {
+    renderQueueRef.current = renderQueueRef.current.then(async () => {
+      if (cancelled || !containerRef.current) return;
       try {
-        if (!osmdRef.current && containerRef.current) {
+        if (!osmdRef.current) {
           osmdRef.current = new OpenSheetMusicDisplay(containerRef.current, {
             autoResize: true,
             backend: 'svg',
@@ -78,6 +80,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(({
         if (cancelled) return;
         osmd.Zoom = zoom;
         osmd.render();
+        lastStepRef.current = -1;
         if (osmd.cursor) {
           osmd.cursor.show();
           osmd.cursor.reset();
@@ -87,9 +90,8 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(({
           setRenderError(err instanceof Error ? err.message : 'Unable to render MusicXML');
         }
       }
-    };
+    });
 
-    mount();
     return () => {
       cancelled = true;
     };

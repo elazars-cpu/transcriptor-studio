@@ -76,6 +76,16 @@ export function App() {
 
   const engineRef = React.useRef<StudioAudioEngine | null>(null);
   const sseRef = React.useRef<EventSource | null>(null);
+  const pollRef = React.useRef<number | null>(null);
+
+  const stopProgressWatchers = React.useCallback(() => {
+    sseRef.current?.close();
+    sseRef.current = null;
+    if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }, []);
 
   // Initialize AudioEngine once
   React.useEffect(() => {
@@ -86,10 +96,10 @@ export function App() {
     });
     engineRef.current = engine;
     return () => {
-      sseRef.current?.close();
+      stopProgressWatchers();
       engine.dispose();
     };
-  }, []);
+  }, [stopProgressWatchers]);
 
   const refreshProjectList = React.useCallback(async () => {
     try {
@@ -130,7 +140,22 @@ export function App() {
   const openProjectById = React.useCallback(
     async (id: string) => {
       setErrorBanner(null);
-      sseRef.current?.close();
+      stopProgressWatchers();
+      let finalizing = false;
+
+      const finalizeReady = async () => {
+        if (finalizing) return;
+        finalizing = true;
+        stopProgressWatchers();
+        try {
+          const full = await api.getProject(id);
+          await hydrateReadyProject(full);
+          refreshProjectList();
+        } catch (err) {
+          setErrorBanner(err instanceof Error ? err.message : 'Failed to load finished project');
+        }
+      };
+
       try {
         const proj = await api.getProject(id);
         if (proj.status === 'ready') {
@@ -138,34 +163,67 @@ export function App() {
         } else {
           setActiveProject(proj);
           if (proj.status === 'processing' || proj.status === 'queued') {
-            sseRef.current = api.subscribeEvents(id, async (ev) => {
-              setActiveProject((prev) =>
-                prev && prev.id === id
-                  ? {
-                      ...prev,
-                      status: ev.status as ProjectDetail['status'],
-                      progress: ev.progress,
-                      stage: ev.stage,
-                      error: ev.error ?? null,
-                    }
-                  : prev
-              );
+            sseRef.current = api.subscribeEvents(id, (ev) => {
               if (ev.status === 'ready') {
-                const full = await api.getProject(id);
-                await hydrateReadyProject(full);
-                refreshProjectList();
+                // Keep ProcessingOverlay visible until full project payload (stems + notes) is hydrated!
+                setActiveProject((prev) =>
+                  prev && prev.id === id
+                    ? { ...prev, progress: 99, stage: 'Loading stems & engraving sheet music...' }
+                    : prev
+                );
+                void finalizeReady();
               } else if (ev.status === 'error') {
+                stopProgressWatchers();
+                setActiveProject((prev) =>
+                  prev && prev.id === id
+                    ? { ...prev, status: 'error', error: ev.error ?? 'Processing failed' }
+                    : prev
+                );
                 setErrorBanner(ev.error || 'Processing failed');
                 refreshProjectList();
+              } else {
+                setActiveProject((prev) =>
+                  prev && prev.id === id
+                    ? {
+                        ...prev,
+                        status: ev.status as ProjectDetail['status'],
+                        progress: ev.progress,
+                        stage: ev.stage,
+                      }
+                    : prev
+                );
               }
             });
+
+            // Rock-solid polling safety net in case SSE drops on long 4-5 minute Demucs runs
+            pollRef.current = window.setInterval(async () => {
+              try {
+                const latest = await api.getProject(id);
+                if (latest.status === 'ready') {
+                  void finalizeReady();
+                } else if (latest.status === 'error') {
+                  stopProgressWatchers();
+                  setActiveProject(latest);
+                  setErrorBanner(latest.error || 'Processing failed');
+                  refreshProjectList();
+                } else {
+                  setActiveProject((prev) =>
+                    prev && prev.id === id
+                      ? { ...prev, progress: latest.progress, stage: latest.stage }
+                      : prev
+                  );
+                }
+              } catch {
+                // retry on next tick
+              }
+            }, 2500);
           }
         }
       } catch (err) {
         setErrorBanner(err instanceof Error ? err.message : 'Failed to load project');
       }
     },
-    [hydrateReadyProject, refreshProjectList]
+    [hydrateReadyProject, refreshProjectList, stopProgressWatchers]
   );
 
   // Fetch engraved MusicXML whenever active project / stems / transpose / quantize / chords change

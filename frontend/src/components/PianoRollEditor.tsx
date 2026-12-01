@@ -41,6 +41,15 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
 }) => {
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [dirty, setDirty] = React.useState(false);
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+
+  // Auto-scroll vertically to the active stem's median pitch so Bass opens centered on bass notes!
+  React.useEffect(() => {
+    if (!scrollRef.current || notes.length === 0) return;
+    const avgPitch = notes.reduce((acc, n) => acc + n.pitch, 0) / notes.length;
+    const centerY = (MAX_PITCH - avgPitch) * ROW_H;
+    scrollRef.current.scrollTop = Math.max(0, centerY - 220);
+  }, [activeStem]);
 
   const stemInfo = stems.find((s) => s.name === activeStem) || stems[0];
   const color = stemInfo?.color || '#6366F1';
@@ -193,7 +202,7 @@ export const PianoRollEditor: React.FC<PianoRollEditorProps> = ({
           </div>
         )}
 
-        <div className="flex max-h-[540px] overflow-auto">
+        <div ref={scrollRef} className="flex max-h-[540px] overflow-auto">
           {/* Left Piano Keyboard */}
           <div className="sticky left-0 z-20 w-14 shrink-0 border-r border-slate-800 bg-[#0D101B]">
             {pitches.map((p) => {

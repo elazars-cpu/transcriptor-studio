@@ -63,33 +63,76 @@ export const ChordScrubber: React.FC<ChordScrubberProps> = ({
   const stride = Math.max(1, Math.floor(peaks.length / barCount));
   const bars = Array.from({ length: barCount }, (_, i) => peaks[Math.min(peaks.length - 1, i * stride)] || 0.08);
 
+  // Active chord index for clean sliding chord ribbon on long songs (>16 chords)
+  const activeChordIdx = React.useMemo(() => {
+    let found = 0;
+    for (let i = 0; i < chords.length; i++) {
+      if (currentTime >= chords[i].time) found = i;
+      else break;
+    }
+    return found;
+  }, [chords, currentTime]);
+
+  const useSlidingRibbon = chords.length > 16;
+  const visibleChords = React.useMemo(() => {
+    if (!useSlidingRibbon) return chords;
+    const start = Math.max(0, Math.min(chords.length - 8, activeChordIdx - 1));
+    return chords.slice(start, start + 8);
+  }, [chords, useSlidingRibbon, activeChordIdx]);
+
   return (
     <div className="rounded-xl border border-slate-800/90 bg-[#0E121D]/90 p-2.5 shadow-inner">
-      {/* Chord Progression Strip */}
+      {/* Chord Progression Strip — proportional for short tracks, clean 8-chord sliding window for long tracks */}
       {chords.length > 0 && (
-        <div className="relative mb-2 flex h-7 w-full overflow-hidden rounded-lg bg-[#080A10]">
-          {chords.map((ch, idx) => {
-            const nextTime = idx + 1 < chords.length ? chords[idx + 1].time : safeDur;
-            const leftPct = (ch.time / safeDur) * 100;
-            const widthPct = Math.max(3, ((nextTime - ch.time) / safeDur) * 100);
-            const isActive = currentTime >= ch.time && currentTime < nextTime;
-            return (
-              <button
-                key={`${ch.measure}-${ch.symbol}-${idx}`}
-                type="button"
-                onClick={() => onSeek(ch.time)}
-                style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                className={`absolute top-0 bottom-0 flex items-center border-r border-slate-800/80 px-2 text-xs font-semibold transition cursor-pointer ${
-                  isActive
-                    ? 'bg-indigo-500/25 text-cyan-300'
-                    : 'bg-slate-900/60 text-slate-300 hover:bg-slate-800/80'
-                }`}
-              >
-                <span className="truncate">{ch.symbol}</span>
-              </button>
-            );
-          })}
-        </div>
+        useSlidingRibbon ? (
+          <div className="mb-2 grid h-7 w-full grid-cols-8 gap-1 overflow-hidden rounded-lg bg-[#080A10] p-0.5">
+            {visibleChords.map((ch, idx) => {
+              const globalIdx = chords.indexOf(ch);
+              const isActive = globalIdx === activeChordIdx;
+              return (
+                <button
+                  key={`${ch.measure}-${ch.symbol}-${idx}`}
+                  type="button"
+                  onClick={() => onSeek(ch.time)}
+                  className={`flex items-center justify-between rounded-md px-2 text-xs font-semibold transition cursor-pointer ${
+                    isActive
+                      ? 'bg-indigo-500/30 text-cyan-300 ring-1 ring-cyan-400/40'
+                      : 'bg-slate-900/70 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="truncate">{ch.symbol}</span>
+                  <span className="hidden font-mono-num text-[9px] text-slate-500 sm:inline">
+                    m.{ch.measure}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="relative mb-2 flex h-7 w-full overflow-hidden rounded-lg bg-[#080A10]">
+            {chords.map((ch, idx) => {
+              const nextTime = idx + 1 < chords.length ? chords[idx + 1].time : safeDur;
+              const leftPct = (ch.time / safeDur) * 100;
+              const widthPct = Math.max(3, ((nextTime - ch.time) / safeDur) * 100);
+              const isActive = currentTime >= ch.time && currentTime < nextTime;
+              return (
+                <button
+                  key={`${ch.measure}-${ch.symbol}-${idx}`}
+                  type="button"
+                  onClick={() => onSeek(ch.time)}
+                  style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                  className={`absolute top-0 bottom-0 flex items-center border-r border-slate-800/80 px-2 text-xs font-semibold transition cursor-pointer ${
+                    isActive
+                      ? 'bg-indigo-500/25 text-cyan-300'
+                      : 'bg-slate-900/60 text-slate-300 hover:bg-slate-800/80'
+                  }`}
+                >
+                  <span className="truncate">{ch.symbol}</span>
+                </button>
+              );
+            })}
+          </div>
+        )
       )}
 
       {/* Waveform Scrubber + A-B Loop Handles */}
