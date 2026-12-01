@@ -11,10 +11,19 @@ import {
 } from 'lucide-react';
 
 interface UploadDropzoneProps {
-  onUpload: (file: File, useDemucs: boolean) => void;
+  onUpload: (file: File, useDemucs: boolean, soloInstrument: string) => void;
   onStartDemo: () => void;
   isBusy: boolean;
 }
+
+const INSTRUMENT_MODES = [
+  { id: 'auto', label: 'Full Band (AI 6-Stem)', hint: 'Demucs neural separation' },
+  { id: 'bass', label: 'Solo Bass', hint: 'Pure bass, zero bleed' },
+  { id: 'piano', label: 'Solo Piano', hint: 'Grand staff RH + LH' },
+  { id: 'guitar', label: 'Solo Guitar', hint: 'Clean guitar transcription' },
+  { id: 'vocals', label: 'Solo Vocals', hint: 'Lead melody line' },
+  { id: 'drums', label: 'Solo Drums', hint: 'Percussion kit groove' },
+] as const;
 
 export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
   onUpload,
@@ -22,12 +31,12 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
   isBusy,
 }) => {
   const [dragging, setDragging] = React.useState(false);
-  const [useDemucs, setUseDemucs] = React.useState(true);
+  const [instrumentMode, setInstrumentMode] = React.useState<string>('auto');
   const inputRef = React.useRef<HTMLInputElement | null>(null);
 
   const handleFiles = (files: FileList | null) => {
     if (!files || files.length === 0 || isBusy) return;
-    onUpload(files[0], useDemucs);
+    onUpload(files[0], true, instrumentMode);
   };
 
   return (
@@ -96,20 +105,34 @@ export const UploadDropzone: React.FC<UploadDropzoneProps> = ({
             Supports MP3, WAV, FLAC, M4A, OGG • Processed 100% locally on your machine
           </p>
 
+          {/* Klangio-Style Recording / Instrument Mode Selector */}
           <div
-            className="mt-5 inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0B0D14] px-3 py-1.5 text-xs text-slate-300"
+            className="mt-5 flex flex-col items-center gap-2"
             onClick={(e) => e.stopPropagation()}
           >
-            <input
-              id="demucs-toggle"
-              type="checkbox"
-              checked={useDemucs}
-              onChange={(e) => setUseDemucs(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-slate-600 accent-indigo-500"
-            />
-            <label htmlFor="demucs-toggle" className="cursor-pointer select-none">
-              Neural 6-Stem Demucs AI Separation <span className="text-slate-500">(uncheck for fast spectral split)</span>
-            </label>
+            <span className="text-[11px] font-medium text-slate-400">
+              Recording Type (choose Solo for single-instrument files for 10x speed &amp; zero phantom staves):
+            </span>
+            <div className="flex flex-wrap justify-center gap-1.5">
+              {INSTRUMENT_MODES.map((m) => {
+                const active = instrumentMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    title={m.hint}
+                    onClick={() => setInstrumentMode(m.id)}
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                      active
+                        ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/60'
+                        : 'border border-slate-800 bg-[#0B0D14] text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 

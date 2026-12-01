@@ -60,17 +60,20 @@ async def upload_audio(
     file: UploadFile = File(...),
     title: Optional[str] = Form(default=None),
     use_demucs: bool = Form(default=True),
+    solo_instrument: Optional[str] = Form(default=None),
 ):
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing audio filename")
     raw = await file.read()
     if len(raw) < 128:
         raise HTTPException(status_code=400, detail="Uploaded audio file is empty or invalid")
+    clean_solo = solo_instrument.strip().lower() if solo_instrument and solo_instrument.strip().lower() != "auto" else None
     return manager.create_from_upload(
         original_filename=file.filename,
         file_bytes=raw,
         title=title,
         use_demucs=use_demucs,
+        solo_instrument=clean_solo,
     )
 
 

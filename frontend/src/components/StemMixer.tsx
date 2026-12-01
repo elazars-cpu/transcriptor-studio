@@ -17,13 +17,21 @@ const MODE_OPTIONS: { value: StemSoundMode; label: string }[] = [
   { value: 'blend', label: 'Blend' },
 ];
 
-export const StemMixer: React.FC<StemMixerProps> = ({
+export const StemMixer: React.FC<StemMixerProps> = React.memo(({
   stems,
   mixer,
   activeEditStem,
   onSelectStem,
   onChangeTrack,
 }) => {
+  const [showSilent, setShowSilent] = React.useState(false);
+  const activeStems = React.useMemo(
+    () => stems.filter((s) => s.has_audio || s.note_count > 0),
+    [stems]
+  );
+  const silentCount = stems.length - activeStems.length;
+  const visibleStems = showSilent || activeStems.length === 0 ? stems : activeStems;
+
   return (
     <aside
       aria-label="Stem Mixer"
@@ -32,7 +40,7 @@ export const StemMixer: React.FC<StemMixerProps> = ({
       <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3">
         <div>
           <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            Stem Mixer &amp; Timbre
+            Stem Mixer &amp; Timbre ({activeStems.length} active)
           </h2>
           <p className="text-[11px] text-slate-500">Original Stem ↔ Auto-Sampler MIDI</p>
         </div>
@@ -40,7 +48,7 @@ export const StemMixer: React.FC<StemMixerProps> = ({
       </div>
 
       <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
-        {stems.map((stem) => {
+        {visibleStems.map((stem) => {
           const state = mixer[stem.name] || {
             volume: 0.9,
             muted: false,
@@ -206,7 +214,19 @@ export const StemMixer: React.FC<StemMixerProps> = ({
             </div>
           );
         })}
+
+        {silentCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowSilent((v) => !v)}
+            className="w-full rounded-lg border border-slate-800/80 py-1.5 text-[11px] text-slate-500 transition hover:border-slate-700 hover:text-slate-300 cursor-pointer"
+          >
+            {showSilent
+              ? 'Hide silent stems'
+              : `Show ${silentCount} silent / unused stem${silentCount > 1 ? 's' : ''}`}
+          </button>
+        )}
       </div>
     </aside>
   );
-};
+});

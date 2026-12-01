@@ -43,11 +43,17 @@ export const api = {
     if (!res.ok) throw new Error(`Failed to delete project (${res.status})`);
   },
 
-  async uploadAudio(file: File, title?: string, useDemucs = true): Promise<ProjectMetadata> {
+  async uploadAudio(
+    file: File,
+    title?: string,
+    useDemucs = true,
+    soloInstrument: string = 'auto'
+  ): Promise<ProjectMetadata> {
     const form = new FormData();
     form.append('file', file);
     if (title) form.append('title', title);
     form.append('use_demucs', String(useDemucs));
+    form.append('solo_instrument', soloInstrument);
     const res = await fetch(resolveApiUrl('/api/projects/upload'), {
       method: 'POST',
       body: form,

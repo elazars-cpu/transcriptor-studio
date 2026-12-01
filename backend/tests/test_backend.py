@@ -139,24 +139,47 @@ def test_full_demo_pipeline_and_exports(client: TestClient):
         assert any(n.startswith("stems/") and n.endswith(".wav") for n in names)
 
 
-def test_upload_audio_endpoint(client: TestClient, tmp_path: Path):
-    # Synthesize a tiny 2-second test WAV and upload it with fast spectral mode
+def test_solo_bass_has_zero_phantom_stems(client: TestClient, tmp_path: Path):
+    """Uploading a solo bass line in Solo Bass mode must produce ONLY Bass notes & zero phantom instruments."""
+    import time
     import numpy as np
+    from backend.core.demo_song import _synth_bass_note, _midi_to_hz, SR
 
-    sr = 44100
-    t = np.linspace(0, 2.0, sr * 2, endpoint=False, dtype=np.float32)
-    wave = 0.4 * np.sin(2 * np.pi * 440.0 * t)
-    stereo = np.stack([wave, wave], axis=1)
-    wav_file = tmp_path / "a440.wav"
-    sf.write(str(wav_file), stereo, sr, subtype="PCM_16")
+    # Synthesize a clean 3-second solo bass riff (E2 -> G2 -> A2 -> B2)
+    buf = np.zeros((SR * 3, 2), dtype=np.float32)
+    for idx, midi_p in enumerate([40, 43, 45, 47]):
+        sig = _synth_bass_note(_midi_to_hz(midi_p), 0.6, vel=0.9)
+        s = int(idx * 0.7 * SR)
+        e = min(len(buf), s + len(sig))
+        buf[s:e, 0] += sig[: e - s]
+        buf[s:e, 1] += sig[: e - s]
+
+    wav_file = tmp_path / "solo_bass.wav"
+    sf.write(str(wav_file), buf, SR, subtype="PCM_16")
 
     with wav_file.open("rb") as f:
         res = client.post(
             "/api/projects/upload",
-            files={"file": ("a440.wav", f, "audio/wav")},
-            data={"title": "A440 Test Tone", "use_demucs": "false"},
+            files={"file": ("solo_bass.wav", f, "audio/wav")},
+            data={"title": "Solo Bass Test", "use_demucs": "true", "solo_instrument": "bass"},
         )
     assert res.status_code == 200
-    meta = res.json()
-    assert meta["title"] == "A440 Test Tone"
-    assert meta["id"]
+    pid = res.json()["id"]
+
+    # Wait for background solo pipeline (fast, no Demucs needed!)
+    proj = None
+    for _ in range(60):
+        r = client.get(f"/api/projects/{pid}")
+        proj = r.json()
+        if proj["status"] in ("ready", "error"):
+            break
+        time.sleep(0.25)
+
+    assert proj is not None and proj["status"] == "ready"
+    by_name = {s["name"]: s for s in proj["stems"]}
+    assert by_name["bass"]["has_audio"] is True
+    assert by_name["bass"]["note_count"] > 0
+    for phantom in ("vocals", "piano", "guitar", "drums", "other"):
+        assert by_name[phantom]["has_audio"] is False, f"Phantom stem {phantom} should be inactive"
+        assert by_name[phantom]["note_count"] == 0, f"Phantom stem {phantom} should have 0 notes"
+

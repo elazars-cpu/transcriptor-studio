@@ -115,6 +115,7 @@ class ProjectManager:
         file_bytes: bytes,
         title: Optional[str] = None,
         use_demucs: bool = True,
+        solo_instrument: Optional[str] = None,
     ) -> ProjectMetadata:
         project_id = uuid.uuid4().hex[:10]
         p_dir = self._project_dir(project_id)
@@ -136,7 +137,9 @@ class ProjectManager:
         )
         self._save_project(proj)
 
-        self._executor.submit(self._run_upload_pipeline, project_id, raw_path, use_demucs)
+        self._executor.submit(
+            self._run_upload_pipeline, project_id, raw_path, use_demucs, solo_instrument
+        )
         return ProjectMetadata(**proj.model_dump(exclude={"notes"}))
 
     def create_demo_project(self, synchronous: bool = False) -> ProjectDetail:
@@ -160,7 +163,13 @@ class ProjectManager:
         self._executor.submit(self._run_demo_pipeline, project_id)
         return proj
 
-    def _run_upload_pipeline(self, project_id: str, raw_path: Path, use_demucs: bool = True) -> None:
+    def _run_upload_pipeline(
+        self,
+        project_id: str,
+        raw_path: Path,
+        use_demucs: bool = True,
+        solo_instrument: Optional[str] = None,
+    ) -> None:
         p_dir = self._project_dir(project_id)
         try:
             self._update_progress(project_id, 6.0, "Decoding and normalizing audio (44.1 kHz stereo)...")
@@ -172,13 +181,25 @@ class ProjectManager:
             bpm, tonic, mode, time_sig = analyze_musical_globals(audio, sr)
 
             stems_dir = p_dir / "stems"
+            stems_dir.mkdir(parents=True, exist_ok=True)
 
-            def sep_cb(frac: float, msg: str) -> None:
-                self._update_progress(project_id, 18.0 + frac * 42.0, msg)
+            if solo_instrument and solo_instrument in STEM_CATALOG:
+                self._update_progress(
+                    project_id,
+                    52.0,
+                    f"Solo {STEM_CATALOG[solo_instrument]['label']} mode — preserving 100% pure studio audio...",
+                )
+                target_stem = stems_dir / f"{solo_instrument}.wav"
+                shutil.copy2(source_wav, target_stem)
+                stem_paths = {solo_instrument: target_stem}
+                sep_engine = f"solo-{solo_instrument}"
+            else:
+                def sep_cb(frac: float, msg: str) -> None:
+                    self._update_progress(project_id, 18.0 + frac * 42.0, msg)
 
-            stem_paths, sep_engine = separate_stems(
-                source_wav, stems_dir, progress_cb=sep_cb, use_demucs=use_demucs
-            )
+                stem_paths, sep_engine = separate_stems(
+                    source_wav, stems_dir, progress_cb=sep_cb, use_demucs=use_demucs
+                )
 
             self._finish_stem_processing(
                 project_id=project_id,
@@ -251,31 +272,54 @@ class ProjectManager:
         ordered_names = ["vocals", "piano", "guitar", "bass", "drums", "other"]
         total_stems = len(ordered_names)
 
-        for idx, s_name in enumerate(ordered_names):
+        # First pass: measure energy & relative dominance across all stems to reject phantom bleed!
+        stem_metrics: Dict[str, tuple] = {}
+        total_energy = 1e-12
+        max_rms_db = -90.0
+        for s_name in ordered_names:
             wav_p = stem_paths.get(s_name)
-            cfg = STEM_CATALOG[s_name]
-            base_prog = 62.0 + (idx / total_stems) * 26.0
-            self._update_progress(
-                project_id,
-                base_prog,
-                f"Transcribing {cfg['label']} to expressive MIDI & extracting original timbre...",
-            )
-
             if wav_p and wav_p.exists():
                 s_audio, _ = sf.read(str(wav_p), dtype="float32", always_2d=True)
                 rms_db = compute_rms_db(s_audio)
+                energy = float((s_audio.astype("float64") ** 2).mean())
                 peaks = compute_waveform_peaks(s_audio, num_bins=260)
-                has_signal = rms_db > -52.0
-                stem_notes = transcribe_stem(wav_p, s_name) if has_signal else []
+                stem_metrics[s_name] = (wav_p, rms_db, energy, peaks)
+                total_energy += energy
+                if rms_db > max_rms_db:
+                    max_rms_db = rms_db
+            else:
+                stem_metrics[s_name] = (None, -90.0, 0.0, [0.0] * 260)
+
+        for idx, s_name in enumerate(ordered_names):
+            wav_p, rms_db, energy, peaks = stem_metrics[s_name]
+            cfg = STEM_CATALOG[s_name]
+            energy_share = energy / total_energy
+
+            # Strict bleed rejection: must be audible (> -45 dBFS), within 15 dB of loudest stem,
+            # and carry at least 3.5% of total track energy (prevents phantom staves on solo tracks!)
+            is_solo_target = sep_engine == f"solo-{s_name}"
+            has_signal = bool(
+                wav_p is not None
+                and (
+                    is_solo_target
+                    or (rms_db > -45.0 and (max_rms_db - rms_db) <= 15.0 and energy_share >= 0.035)
+                )
+            )
+
+            base_prog = 62.0 + (idx / total_stems) * 26.0
+            if has_signal and wav_p is not None:
+                self._update_progress(
+                    project_id,
+                    base_prog,
+                    f"Transcribing {cfg['label']} to expressive MIDI & extracting original timbre...",
+                )
+                stem_notes = transcribe_stem(wav_p, s_name)
                 sampler_map, sfz_path = (
                     build_auto_sampler(project_id, s_name, wav_p, stem_notes, samples_dir)
                     if stem_notes
                     else ([], None)
                 )
             else:
-                rms_db = -90.0
-                peaks = [0.0] * 260
-                has_signal = False
                 stem_notes = []
                 sampler_map, sfz_path = [], None
 
@@ -290,8 +334,8 @@ class ProjectManager:
                     has_audio=has_signal,
                     rms_db=rms_db,
                     note_count=len(stem_notes),
-                    audio_url=f"/api/projects/{project_id}/audio/{s_name}",
-                    waveform_peaks=peaks,
+                    audio_url=f"/api/projects/{project_id}/audio/{s_name}" if has_signal else None,
+                    waveform_peaks=peaks if has_signal else [0.0] * 260,
                     sampler_map=sampler_map,
                     sfz_url=(
                         f"/api/projects/{project_id}/samples/{s_name}/{sfz_path.name}"

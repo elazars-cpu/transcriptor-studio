@@ -18,7 +18,7 @@ interface SheetMusicViewProps {
   onToggleChords: () => void;
 }
 
-export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
+export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(({
   musicXml,
   isLoading,
   stems,
@@ -34,6 +34,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
 }) => {
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const osmdRef = React.useRef<OpenSheetMusicDisplay | null>(null);
+  const lastStepRef = React.useRef<number>(-1);
   const [zoom, setZoom] = React.useState(0.95);
   const [renderError, setRenderError] = React.useState<string | null>(null);
 
@@ -94,7 +95,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
     };
   }, [musicXml, zoom]);
 
-  // Synchronize OSMD cursor smoothly with audio currentTime
+  // Synchronize OSMD cursor smoothly with audio currentTime (only on 16th-note step crossings!)
   React.useEffect(() => {
     const osmd = osmdRef.current;
     if (!osmd || !osmd.cursor || !osmd.Sheet) return;
@@ -102,6 +103,10 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
     if (!cursor.iterator) return;
 
     const beatSec = 60 / Math.max(30, bpm);
+    const step16 = Math.floor(currentTime / (beatSec * 0.25));
+    if (step16 === lastStepRef.current && currentTime > 0.05) return;
+    lastStepRef.current = step16;
+
     // OSMD RealValue is in whole notes (1 whole note = 4 quarter beats)
     const targetWholeNotes = currentTime / (beatSec * 4);
 
@@ -114,7 +119,7 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
       while (
         !cursor.iterator.EndReached &&
         (cursor.iterator.currentTimeStamp?.RealValue ?? 0) < targetWholeNotes - 0.01 &&
-        guard < 200
+        guard < 120
       ) {
         cursor.next();
         guard++;
@@ -243,4 +248,4 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = ({
       </div>
     </div>
   );
-};
+});

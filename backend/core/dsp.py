@@ -21,6 +21,9 @@ def process_audio_dsp(
     tempo-preserving pitch shifting (Transpose) using Spotify Pedalboard (Rubber Band R3),
     with seamless librosa phase-vocoder fallback.
     """
+    if output_wav.exists() and output_wav.stat().st_size > 1000:
+        return output_wav
+
     audio, sr = sf.read(str(input_wav), dtype="float32", always_2d=True)
     if audio.shape[1] == 1:
         audio = np.repeat(audio, 2, axis=1)

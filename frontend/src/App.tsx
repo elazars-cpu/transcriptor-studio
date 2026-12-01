@@ -246,12 +246,12 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeProject, isPlaying]);
 
-  const handleUpload = async (file: File, useDemucs: boolean) => {
+  const handleUpload = async (file: File, useDemucs: boolean, soloInstrument: string) => {
     setIsBusy(true);
     setErrorBanner(null);
     engineRef.current?.stop();
     try {
-      const meta = await api.uploadAudio(file, undefined, useDemucs);
+      const meta = await api.uploadAudio(file, undefined, useDemucs, soloInstrument);
       await refreshProjectList();
       await openProjectById(meta.id);
     } catch (err) {
