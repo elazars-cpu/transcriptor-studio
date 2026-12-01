@@ -101,10 +101,10 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
     getPlaybackTimeRef.current = getPlaybackTime;
     const bpmRef = React.useRef(bpm);
     bpmRef.current = bpm;
-    const autoFollowRef = React.useRef(false);
+    const autoFollowRef = React.useRef(true);
 
     const [zoom, setZoom] = React.useState(0.95);
-    const [autoFollow, setAutoFollow] = React.useState(false); // Free scrolling by default — zero jumping!
+    const [autoFollow, setAutoFollow] = React.useState(true); // Smooth line-by-line follow ON by default, yields immediately to manual scroll!
     autoFollowRef.current = autoFollow;
     const [renderError, setRenderError] = React.useState<string | null>(null);
     const [hasAnchors, setHasAnchors] = React.useState(false);
@@ -305,40 +305,60 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
       };
     }, [musicXml, zoom, buildCursorAnchors]);
 
-    // Position the smooth glowing vertical Playhead Liner directly via GPU transform (60fps, 0 React re-renders!)
-    const positionPlayhead = React.useCallback((timeSec: number, allowGentleFollow: boolean) => {
-      const el = playheadRef.current;
-      const anchors = anchorsRef.current;
-      if (!el || anchors.length === 0) return;
+    // Smoothly scroll either the desktop <main> pane OR window (for split-screen / narrow viewports)
+    const smoothScrollToRow = React.useCallback((posTop: number, force = false) => {
+      const container = containerRef.current;
+      if (!container) return;
+      const scrollParent = paperRef.current?.closest('main') as HTMLElement | null;
+      const isMainScrollable =
+        scrollParent !== null && scrollParent.scrollHeight > scrollParent.clientHeight + 24;
 
-      const pos = interpolatePlayhead(anchors, timeSec);
-      if (!pos) return;
-
-      el.style.opacity = '1';
-      el.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0)`;
-      el.style.height = `${pos.height.toFixed(1)}px`;
-
-      // Optional smooth line-change follow (only when Auto-Follow is ON and user isn't manually scrolling)
-      if (
-        allowGentleFollow &&
-        autoFollowRef.current &&
-        performance.now() > userScrollPausedUntilRef.current &&
-        Math.abs(pos.top - lastFollowedRowTopRef.current) > 25
-      ) {
-        lastFollowedRowTopRef.current = pos.top;
-        const scrollParent = paperRef.current?.closest('main');
-        if (scrollParent && containerRef.current) {
-          const parentRect = scrollParent.getBoundingClientRect();
-          const contRect = containerRef.current.getBoundingClientRect();
-          const lineViewportY = contRect.top + pos.top - parentRect.top;
-          if (lineViewportY < 80 || lineViewportY > parentRect.height - 220) {
-            const targetScrollTop =
-              scrollParent.scrollTop + lineViewportY - Math.round(parentRect.height * 0.3);
-            scrollParent.scrollTo({ top: Math.max(0, targetScrollTop), behavior: 'smooth' });
-          }
+      if (isMainScrollable && scrollParent) {
+        const parentRect = scrollParent.getBoundingClientRect();
+        const contRect = container.getBoundingClientRect();
+        const lineViewportY = contRect.top + posTop - parentRect.top;
+        if (force || lineViewportY < 70 || lineViewportY > parentRect.height - 210) {
+          const target = scrollParent.scrollTop + lineViewportY - Math.round(parentRect.height * 0.28);
+          scrollParent.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+        }
+      } else {
+        const contRect = container.getBoundingClientRect();
+        const lineViewportY = contRect.top + posTop;
+        const vh = window.innerHeight;
+        if (force || lineViewportY < 90 || lineViewportY > vh - 210) {
+          const target = window.scrollY + lineViewportY - Math.round(vh * 0.28);
+          window.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
         }
       }
     }, []);
+
+    // Position the smooth glowing vertical Playhead Liner directly via GPU transform (60fps, 0 React re-renders!)
+    const positionPlayhead = React.useCallback(
+      (timeSec: number, allowGentleFollow: boolean) => {
+        const el = playheadRef.current;
+        const anchors = anchorsRef.current;
+        if (!el || anchors.length === 0) return;
+
+        const pos = interpolatePlayhead(anchors, timeSec);
+        if (!pos) return;
+
+        el.style.opacity = '1';
+        el.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.top.toFixed(1)}px, 0)`;
+        el.style.height = `${pos.height.toFixed(1)}px`;
+
+        // Smooth line-change follow (only ONCE when crossing onto a new staff system line, and pauses whenever user scrolls manually!)
+        if (
+          allowGentleFollow &&
+          autoFollowRef.current &&
+          performance.now() > userScrollPausedUntilRef.current &&
+          Math.abs(pos.top - lastFollowedRowTopRef.current) > 25
+        ) {
+          lastFollowedRowTopRef.current = pos.top;
+          smoothScrollToRow(pos.top, false);
+        }
+      },
+      [smoothScrollToRow]
+    );
 
     // Uninterrupted 60fps playhead animation loop while playing (never restarts on currentTime ticks!)
     React.useEffect(() => {
@@ -391,16 +411,10 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
 
     // One-click jump to center the active playhead line
     const handleCenterOnPlayhead = () => {
-      const pos = interpolatePlayhead(anchorsRef.current, getPlaybackTime());
-      const scrollParent = paperRef.current?.closest('main');
-      if (!pos || !scrollParent || !containerRef.current) return;
-      const parentRect = scrollParent.getBoundingClientRect();
-      const contRect = containerRef.current.getBoundingClientRect();
-      const lineViewportY = contRect.top + pos.top - parentRect.top;
-      scrollParent.scrollTo({
-        top: Math.max(0, scrollParent.scrollTop + lineViewportY - Math.round(parentRect.height * 0.3)),
-        behavior: 'smooth',
-      });
+      const pos = interpolatePlayhead(anchorsRef.current, getPlaybackTimeRef.current());
+      if (!pos) return;
+      userScrollPausedUntilRef.current = 0;
+      smoothScrollToRow(pos.top, true);
     };
 
     return (
