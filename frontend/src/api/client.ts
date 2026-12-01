@@ -134,13 +134,14 @@ export const api = {
 
   exportPdfUrl(
     projectId: string,
-    opts: { stems?: string[]; transpose?: number; quantize?: string; chords?: boolean }
+    opts: { stems?: string[]; transpose?: number; quantize?: string; chords?: boolean; title?: string }
   ): string {
     const params = new URLSearchParams();
     if (opts.stems && opts.stems.length > 0) params.set('stems', opts.stems.join(','));
     if (opts.transpose !== undefined) params.set('transpose', String(opts.transpose));
     if (opts.quantize) params.set('quantize', opts.quantize);
     if (opts.chords !== undefined) params.set('chords', String(opts.chords));
+    if (opts.title && opts.title.trim()) params.set('title', opts.title.trim());
     return resolveApiUrl(`/api/projects/${projectId}/export/pdf?${params.toString()}`);
   },
 

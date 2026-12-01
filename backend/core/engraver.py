@@ -280,6 +280,7 @@ def build_musicxml(
     score = stream.Score()
     score.metadata = metadata.Metadata()
     score.metadata.title = title
+    score.metadata.movementName = title
     subtitle_parts = [f"Key: {key_display}", f"{int(round(bpm))} BPM"]
     if transpose_semitones != 0:
         sign = "+" if transpose_semitones > 0 else ""

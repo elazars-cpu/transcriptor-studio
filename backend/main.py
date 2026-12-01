@@ -204,6 +204,7 @@ def export_pdf(
     transpose: Optional[int] = Query(default=None, ge=-12, le=12),
     quantize: Optional[str] = Query(default=None),
     chords: Optional[bool] = Query(default=None),
+    title: Optional[str] = Query(default=None),
 ):
     proj = manager.get_project(project_id)
     if not proj:
@@ -214,9 +215,16 @@ def export_pdf(
         transpose_semitones=transpose,
         quantize_grid=quantize,
         include_chords=chords,
+        title_override=title,
     )
-    safe_name = proj.title.replace(" ", "_")
-    return FileResponse(str(pdf_path), media_type="application/pdf", filename=f"{safe_name}_sheet_music.pdf")
+    chosen_title = (title or "").strip() or proj.title
+    safe_name = "".join(c if c.isalnum() or c in ("-", "_", " ") else "_" for c in chosen_title).strip().replace(" ", "_") or "score"
+    return FileResponse(
+        str(pdf_path),
+        media_type="application/pdf",
+        filename=f"{safe_name}_sheet_music.pdf",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 @app.get("/api/projects/{project_id}/export/midi")

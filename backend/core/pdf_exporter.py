@@ -5,10 +5,13 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import List, Optional
 
 logger = logging.getLogger(__name__)
+
+_VEROVIO_LOCK = threading.Lock()
 
 
 def _find_headless_browser() -> Optional[str]:
@@ -29,33 +32,43 @@ def _find_headless_browser() -> Optional[str]:
 
 
 def _render_verovio_svgs(musicxml_str: str) -> List[str]:
-    """Render MusicXML into publication-grade SMuFL vector SVG pages via Verovio."""
+    """Render MusicXML into publication-grade SMuFL vector SVG pages via Verovio (thread-safe with explicit resourcePath)."""
     import verovio
 
-    tk = verovio.toolkit()
-    tk.setOptions(
-        {
-            "pageHeight": 2970,
-            "pageWidth": 2100,
-            "pageMarginTop": 100,
-            "pageMarginBottom": 100,
-            "pageMarginLeft": 100,
-            "pageMarginRight": 100,
-            "scale": 38,
-            "adjustPageHeight": False,
-            "footer": "auto",
-            "header": "auto",
-            "font": "Leipzig",
-            "breaks": "auto",
-            "svgViewBox": True,
-        }
-    )
-    tk.loadData(musicxml_str)
-    page_count = max(1, tk.getPageCount())
-    svgs: List[str] = []
-    for page_num in range(1, page_count + 1):
-        svgs.append(tk.renderToSVG(page_num))
-    return svgs
+    data_dir = Path(verovio.__file__).resolve().parent / "data"
+    with _VEROVIO_LOCK:
+        # initFont=False + explicit setResourcePath prevents font-loading failure on FastAPI worker threads!
+        tk = verovio.toolkit(False)
+        tk.setResourcePath(str(data_dir))
+        tk.setOptions(
+            {
+                "pageHeight": 2970,
+                "pageWidth": 2100,
+                "pageMarginTop": 100,
+                "pageMarginBottom": 100,
+                "pageMarginLeft": 100,
+                "pageMarginRight": 100,
+                "scale": 38,
+                "adjustPageHeight": False,
+                "footer": "auto",
+                "header": "auto",
+                "font": "Leipzig",
+                "breaks": "auto",
+                "svgViewBox": True,
+            }
+        )
+        ok = tk.loadData(musicxml_str)
+        page_count = tk.getPageCount()
+        if not ok or page_count < 1:
+            raise RuntimeError(f"Verovio failed to engrave MusicXML (ok={ok}, pages={page_count})")
+        svgs: List[str] = []
+        for page_num in range(1, page_count + 1):
+            svg = tk.renderToSVG(page_num)
+            if svg and len(svg) > 500:
+                svgs.append(svg)
+        if not svgs:
+            raise RuntimeError("Verovio produced empty SVG pages")
+        return svgs
 
 
 def _render_svgs_via_chromium_pdf(svg_pages: List[str], output_pdf_path: Path) -> bool:

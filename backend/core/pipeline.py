@@ -462,6 +462,7 @@ class ProjectManager:
         transpose_semitones: Optional[int] = None,
         quantize_grid: Optional[str] = None,
         include_chords: Optional[bool] = None,
+        title_override: Optional[str] = None,
     ) -> str:
         proj = self.get_project(project_id)
         if not proj:
@@ -470,10 +471,11 @@ class ProjectManager:
         t_shift = proj.transpose_semitones if transpose_semitones is None else transpose_semitones
         q_grid = proj.quantize_grid if quantize_grid is None else quantize_grid
         chords_flag = proj.include_chords if include_chords is None else include_chords
+        final_title = (title_override or "").strip() or proj.title
 
         xml_str, _, _ = build_musicxml(
             notes_by_stem=proj.notes,
-            title=proj.title,
+            title=final_title,
             bpm=proj.bpm,
             tonic=proj.key,
             mode=proj.mode,
@@ -492,6 +494,7 @@ class ProjectManager:
         transpose_semitones: Optional[int] = None,
         quantize_grid: Optional[str] = None,
         include_chords: Optional[bool] = None,
+        title_override: Optional[str] = None,
     ) -> Path:
         xml_str = self.get_musicxml(
             project_id,
@@ -499,6 +502,7 @@ class ProjectManager:
             transpose_semitones=transpose_semitones,
             quantize_grid=quantize_grid,
             include_chords=include_chords,
+            title_override=title_override,
         )
         exports_dir = self._project_dir(project_id) / "exports"
         exports_dir.mkdir(parents=True, exist_ok=True)

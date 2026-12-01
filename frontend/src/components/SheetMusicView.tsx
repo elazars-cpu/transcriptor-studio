@@ -12,6 +12,7 @@ import {
 import type { StemInfo } from '../types';
 
 interface CursorAnchor {
+  measureIdx: number;
   timeSec: number;
   x: number;
   top: number;
@@ -53,13 +54,13 @@ function interpolatePlayhead(anchors: CursorAnchor[], timeSec: number): CursorAn
   const a = anchors[lo];
   const b = anchors[hi];
   const dt = b.timeSec - a.timeSec;
-  if (dt <= 0.001) return a;
+  if (dt <= 0.0005) return a;
 
-  const frac = Math.max(0, Math.min(1, (timeSec - a.timeSec) / dt));
-
-  // Same staff system row -> smoothly glide X across the measure/beat!
-  if (Math.abs(b.top - a.top) < 20 && b.x >= a.x) {
+  // Within the same measure, smoothly interpolate X across every single note, rest, and barline!
+  if (a.measureIdx === b.measureIdx) {
+    const frac = Math.max(0, Math.min(1, (timeSec - a.timeSec) / dt));
     return {
+      measureIdx: a.measureIdx,
       timeSec,
       x: a.x + (b.x - a.x) * frac,
       top: a.top,
@@ -67,15 +68,8 @@ function interpolatePlayhead(anchors: CursorAnchor[], timeSec: number): CursorAn
     };
   }
 
-  // End of staff line -> glide gently rightward before wrapping to next line
-  const prevSameRow = lo > 0 && Math.abs(anchors[lo - 1].top - a.top) < 20 ? anchors[lo - 1] : null;
-  const estStepPx = prevSameRow ? Math.min(90, Math.max(18, a.x - prevSameRow.x)) : 32;
-  return {
-    timeSec,
-    x: a.x + estStepPx * frac,
-    top: a.top,
-    height: a.height,
-  };
+  // Exact barline transition into the next measure
+  return timeSec >= b.timeSec - 0.005 ? b : a;
 }
 
 export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
@@ -127,90 +121,120 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
       };
     }, []);
 
-    // Extract exact pixel coordinates for every musical timestamp in the rendered score
+    // Build exact note-by-note & measure-by-measure pixel timeline directly from OSMD GraphicSheet
+    // (Uses OSMD's exact internal pixel scale `10 * pos * zoom`, zero dependence on cursor <img>!)
     const buildCursorAnchors = React.useCallback(
       (osmd: OpenSheetMusicDisplay) => {
-        const container = containerRef.current;
-        const cursor = osmd.cursor;
-        if (!container || !cursor) return;
-
-        const beatSec = 60 / Math.max(30, bpm);
-        const anchors: CursorAnchor[] = [];
-
-        try {
-          cursor.show();
-          cursor.reset();
-          let guard = 0;
-          while (!cursor.iterator.EndReached && guard < 4000) {
-            const rv = cursor.iterator.currentTimeStamp?.RealValue ?? 0;
-            const timeSec = rv * 4 * beatSec;
-            const img = cursor.cursorElement;
-            if (img) {
-              // Read OSMD's synchronously written inline CSS pixel coordinates (never fails on unloaded <img>!)
-              const styleLeft = parseFloat(img.style.left || '');
-              const styleTop = parseFloat(img.style.top || '');
-              const styleHeight = parseFloat(img.style.height || '');
-              const styleWidth = parseFloat(img.style.width || '0');
-
-              let x = Number.isFinite(styleLeft) ? styleLeft + (Number.isFinite(styleWidth) ? styleWidth * 0.35 : 0) : NaN;
-              let top = Number.isFinite(styleTop) ? styleTop : NaN;
-              let height = Number.isFinite(styleHeight) && styleHeight > 4 ? styleHeight : NaN;
-
-              // Fallback to DOM bounding rect if inline styles are absent
-              if (!Number.isFinite(x) || !Number.isFinite(top) || !Number.isFinite(height)) {
-                const containerRect = container.getBoundingClientRect();
-                const r = img.getBoundingClientRect();
-                if (r.height > 4) {
-                  x = r.left - containerRect.left + r.width * 0.35;
-                  top = r.top - containerRect.top;
-                  height = r.height;
-                }
-              }
-
-              if (Number.isFinite(x) && Number.isFinite(top) && Number.isFinite(height)) {
-                const prev = anchors[anchors.length - 1];
-                if (!prev || Math.abs(timeSec - prev.timeSec) > 0.004) {
-                  anchors.push({ timeSec, x, top, height: Math.max(44, height) });
-                }
-              }
-            }
-            cursor.next();
-            guard++;
-          }
-          // Hide OSMD's native jerky cursor permanently — our smooth GPU Playhead Liner takes over!
-          cursor.hide();
-        } catch {
-          // ignore cursor traversal edge cases
+        const measureList = osmd.GraphicSheet?.MeasureList;
+        if (!measureList || measureList.length === 0) {
+          anchorsRef.current = [];
+          setHasAnchors(false);
+          return;
         }
 
-        // Secondary mathematical fallback via OSMD GraphicSheet MeasureList if cursorElement yielded 0 anchors
-        if (anchors.length === 0 && osmd.GraphicSheet?.MeasureList) {
-          const unitPx = 10 * (osmd.Zoom || 1);
-          const mList = osmd.GraphicSheet.MeasureList;
-          for (let mIdx = 0; mIdx < mList.length; mIdx++) {
-            const firstStaff = mList[mIdx]?.[0];
-            if (!firstStaff) continue;
-            const sys = firstStaff.ParentMusicSystem;
-            const sysTop = (sys?.PositionAndShape?.AbsolutePosition?.y ?? firstStaff.PositionAndShape.AbsolutePosition.y) * unitPx;
-            const sysH = Math.max(56, (sys?.PositionAndShape?.Size?.height ?? 6) * unitPx);
-            const entries = firstStaff.staffEntries || [];
+        const unitPx = 10 * (osmd.Zoom || 1);
+        const beatSec = 60 / Math.max(30, bpm);
+        const anchors: CursorAnchor[] = [];
+        let cumBeats = 0;
+
+        for (let mIdx = 0; mIdx < measureList.length; mIdx++) {
+          const rowMeasures = (measureList[mIdx] || []).filter(Boolean);
+          if (rowMeasures.length === 0) continue;
+
+          const firstStaff = rowMeasures[0];
+          const sys = firstStaff.ParentMusicSystem;
+          if (!sys || !sys.StaffLines || sys.StaffLines.length === 0) continue;
+
+          // Exact vertical span across all staves in this system (matches OSMD's Cursor.update math)
+          const sysY = sys.PositionAndShape.AbsolutePosition.y;
+          const firstLine = sys.StaffLines[0];
+          const lastLine = sys.StaffLines[sys.StaffLines.length - 1];
+          const top = (sysY + firstLine.PositionAndShape.RelativePosition.y) * unitPx;
+          const bottom =
+            (sysY + lastLine.PositionAndShape.RelativePosition.y + lastLine.StaffHeight) * unitPx;
+          const height = Math.max(44, bottom - top);
+
+          const mPos = firstStaff.PositionAndShape;
+          const instrWidth = (firstStaff as unknown as { beginInstructionsWidth?: number }).beginInstructionsWidth || 0;
+          const mLeft = (mPos.AbsolutePosition.x + instrWidth) * unitPx;
+          const mRight = (mPos.AbsolutePosition.x + mPos.Size.width) * unitPx;
+
+          const sourceDurReal = firstStaff.parentSourceMeasure?.Duration?.RealValue;
+          const measureBeats = sourceDurReal && sourceDurReal > 0 ? sourceDurReal * 4 : 4.0;
+          const mStartSec = cumBeats * beatSec;
+          const mEndSec = (cumBeats + measureBeats) * beatSec;
+
+          // Gather every single note/rest entry across all staves in this measure
+          const entryByBeat = new Map<number, number>();
+          for (const gm of rowMeasures) {
+            const entries = gm.staffEntries || [];
             for (const se of entries) {
-              const rv = se.getAbsoluteTimestamp()?.RealValue ?? 0;
-              const timeSec = rv * 4 * beatSec;
-              const x = (se.PositionAndShape?.AbsolutePosition?.x ?? 0) * unitPx;
-              const prev = anchors[anchors.length - 1];
-              if (!prev || Math.abs(timeSec - prev.timeSec) > 0.004) {
-                anchors.push({ timeSec, x, top: sysTop, height: sysH });
+              const relReal = se.relInMeasureTimestamp?.RealValue;
+              if (relReal === undefined || relReal === null) continue;
+              const relBeat = Math.round(relReal * 4 * 1000) / 1000;
+              const rawX = (se.PositionAndShape?.AbsolutePosition?.x ?? 0) * unitPx;
+              if (rawX > 0) {
+                const clampedX = Math.max(mLeft, Math.min(mRight, rawX));
+                const existing = entryByBeat.get(relBeat);
+                if (existing === undefined || clampedX < existing) {
+                  entryByBeat.set(relBeat, clampedX);
+                }
               }
             }
           }
+
+          const sortedEntries = Array.from(entryByBeat.entries()).sort((a, b) => a[0] - b[0]);
+
+          // Ensure anchor at exact measure start (beat 0)
+          const startX =
+            sortedEntries.length > 0 && sortedEntries[0][0] <= 0.02 ? sortedEntries[0][1] : mLeft;
+          let lastX = startX;
+          anchors.push({
+            measureIdx: mIdx,
+            timeSec: mStartSec,
+            x: startX,
+            top,
+            height,
+          });
+
+          // Add every interior note/rest anchor in strictly increasing X & time
+          for (const [relBeat, rawNoteX] of sortedEntries) {
+            if (relBeat <= 0.02 || relBeat >= measureBeats - 0.01) continue;
+            const noteX = Math.max(lastX, rawNoteX);
+            lastX = noteX;
+            anchors.push({
+              measureIdx: mIdx,
+              timeSec: mStartSec + relBeat * beatSec,
+              x: noteX,
+              top,
+              height,
+            });
+          }
+
+          // Anchor right up to the end barline of this measure for continuous smooth glide!
+          anchors.push({
+            measureIdx: mIdx,
+            timeSec: Math.max(mStartSec + 0.01, mEndSec - 0.001),
+            x: Math.max(lastX, mRight),
+            top,
+            height,
+          });
+
+          cumBeats += measureBeats;
+        }
+
+        // Keep OSMD's built-in cursor hidden permanently
+        try {
+          osmd.cursor?.hide();
+        } catch {
+          // ignore
         }
 
         anchorsRef.current = anchors;
         setHasAnchors(anchors.length > 0);
         lastFollowedRowTopRef.current = -9999;
 
-        // Immediately show the Playhead Liner at the current playback position!
+        // Immediately position the glowing Playhead Liner at the current playback time
         if (anchors.length > 0 && playheadRef.current) {
           const pos = interpolatePlayhead(anchors, getPlaybackTime());
           if (pos) {

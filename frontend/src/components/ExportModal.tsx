@@ -24,6 +24,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 }) => {
   const [quantizedMidi, setQuantizedMidi] = React.useState(false);
   const [audioStem, setAudioStem] = React.useState('mix');
+  const [pdfTitle, setPdfTitle] = React.useState(project.title);
   const keyLabel = getTransposedKeyLabel(project.key, project.mode, transpose);
 
   const pdfUrl = api.exportPdfUrl(project.id, {
@@ -31,6 +32,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     transpose,
     quantize: quantizeGrid,
     chords: includeChords,
+    title: pdfTitle,
   });
 
   const midiUrl = api.exportMidiUrl(project.id, {
@@ -83,6 +85,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         </div>
 
         <div className="mt-5 space-y-3">
+          {/* Custom Title Printed on Sheet Music PDF */}
+          <div className="rounded-xl border border-slate-800 bg-[#0B0E17] p-3">
+            <label
+              htmlFor="export-pdf-title"
+              className="mb-1 block text-[11px] font-medium text-slate-400"
+            >
+              Title Printed on Sheet Music PDF
+            </label>
+            <input
+              id="export-pdf-title"
+              type="text"
+              dir="auto"
+              value={pdfTitle}
+              onChange={(e) => setPdfTitle(e.target.value)}
+              placeholder="Enter custom title for the PDF header..."
+              className="w-full rounded-lg border border-slate-700 bg-[#080A10] px-3 py-1.5 text-sm text-white outline-none focus:border-indigo-500"
+            />
+          </div>
+
           {/* Vector PDF Sheet Music */}
           <div className="flex items-center justify-between gap-3 rounded-xl border border-indigo-500/35 bg-indigo-500/10 p-3.5">
             <div className="flex items-center gap-3">
