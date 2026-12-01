@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Node / Frontend
+node_modules/
+dist/
+build/
+.vite/
+
+# Storage / Generated Audio & Exports
+backend/storage/projects/
+backend/storage/cache/
+*.wav
+*.mp3
+*.flac
+*.mid
+*.musicxml
+*.pdf
+!frontend/public/**
+
+# Env / IDE
+.env
+.env.local
+.DS_Store
+Thumbs.db
+*.log
