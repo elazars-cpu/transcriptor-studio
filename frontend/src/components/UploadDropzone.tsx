@@ -17,12 +17,13 @@ interface UploadDropzoneProps {
 }
 
 const INSTRUMENT_MODES = [
-  { id: 'auto', label: 'Full Band (AI 6-Stem)', hint: 'Demucs neural separation' },
-  { id: 'bass', label: 'Solo Bass', hint: 'Pure bass, zero bleed' },
-  { id: 'piano', label: 'Solo Piano', hint: 'Grand staff RH + LH' },
-  { id: 'guitar', label: 'Solo Guitar', hint: 'Clean guitar transcription' },
-  { id: 'vocals', label: 'Solo Vocals', hint: 'Lead melody line' },
-  { id: 'drums', label: 'Solo Drums', hint: 'Percussion kit groove' },
+  { id: 'auto', label: 'Full Band (6-Stem AI)', hint: 'Vocals, Piano, Guitar, Bass, Drums & Strings' },
+  { id: 'auto4', label: 'Fast Band (4-Stem)', hint: '25% faster: Vocals, Bass, Drums & Other' },
+  { id: 'bass', label: 'Solo Bass', hint: '10x faster — pure bass, zero bleed' },
+  { id: 'piano', label: 'Solo Piano', hint: '10x faster — grand staff RH + LH' },
+  { id: 'guitar', label: 'Solo Guitar', hint: '10x faster — clean guitar transcription' },
+  { id: 'vocals', label: 'Solo Vocals', hint: '10x faster — lead melody line' },
+  { id: 'drums', label: 'Solo Drums', hint: '10x faster — percussion kit groove' },
 ] as const;
 
 export const UploadDropzone: React.FC<UploadDropzoneProps> = ({

@@ -116,6 +116,7 @@ class ProjectManager:
         title: Optional[str] = None,
         use_demucs: bool = True,
         solo_instrument: Optional[str] = None,
+        demucs_model: str = "htdemucs_6s",
     ) -> ProjectMetadata:
         project_id = uuid.uuid4().hex[:10]
         p_dir = self._project_dir(project_id)
@@ -138,7 +139,7 @@ class ProjectManager:
         self._save_project(proj)
 
         self._executor.submit(
-            self._run_upload_pipeline, project_id, raw_path, use_demucs, solo_instrument
+            self._run_upload_pipeline, project_id, raw_path, use_demucs, solo_instrument, demucs_model
         )
         return ProjectMetadata(**proj.model_dump(exclude={"notes"}))
 
@@ -169,6 +170,7 @@ class ProjectManager:
         raw_path: Path,
         use_demucs: bool = True,
         solo_instrument: Optional[str] = None,
+        demucs_model: str = "htdemucs_6s",
     ) -> None:
         p_dir = self._project_dir(project_id)
         try:
@@ -198,7 +200,11 @@ class ProjectManager:
                     self._update_progress(project_id, 18.0 + frac * 42.0, msg)
 
                 stem_paths, sep_engine = separate_stems(
-                    source_wav, stems_dir, progress_cb=sep_cb, use_demucs=use_demucs
+                    source_wav,
+                    stems_dir,
+                    progress_cb=sep_cb,
+                    use_demucs=use_demucs,
+                    model_name=demucs_model,
                 )
 
             self._finish_stem_processing(
@@ -272,33 +278,34 @@ class ProjectManager:
         ordered_names = ["vocals", "piano", "guitar", "bass", "drums", "other"]
         total_stems = len(ordered_names)
 
-        # First pass: measure energy & relative dominance across all stems to reject phantom bleed!
-        stem_metrics: Dict[str, tuple] = {}
-        total_energy = 1e-12
-        max_rms_db = -90.0
-        for s_name in ordered_names:
+        # First pass: measure energy & relative dominance across all stems in parallel
+        def _measure_stem(s_name: str):
             wav_p = stem_paths.get(s_name)
             if wav_p and wav_p.exists():
                 s_audio, _ = sf.read(str(wav_p), dtype="float32", always_2d=True)
                 rms_db = compute_rms_db(s_audio)
                 energy = float((s_audio.astype("float64") ** 2).mean())
                 peaks = compute_waveform_peaks(s_audio, num_bins=260)
-                stem_metrics[s_name] = (wav_p, rms_db, energy, peaks)
-                total_energy += energy
-                if rms_db > max_rms_db:
-                    max_rms_db = rms_db
-            else:
-                stem_metrics[s_name] = (None, -90.0, 0.0, [0.0] * 260)
+                return s_name, (wav_p, rms_db, energy, peaks)
+            return s_name, (None, -90.0, 0.0, [0.0] * 260)
 
-        for idx, s_name in enumerate(ordered_names):
-            wav_p, rms_db, energy, peaks = stem_metrics[s_name]
-            cfg = STEM_CATALOG[s_name]
+        stem_metrics: Dict[str, tuple] = {}
+        total_energy = 1e-12
+        max_rms_db = -90.0
+        with ThreadPoolExecutor(max_workers=total_stems) as pool:
+            for s_name, metrics in pool.map(_measure_stem, ordered_names):
+                stem_metrics[s_name] = metrics
+                total_energy += metrics[2]
+                if metrics[1] > max_rms_db:
+                    max_rms_db = metrics[1]
+
+        # Classify active stems upfront so we can transcribe & auto-sample all active stems in parallel!
+        active_flags: Dict[str, bool] = {}
+        for s_name in ordered_names:
+            wav_p, rms_db, energy, _ = stem_metrics[s_name]
             energy_share = energy / total_energy
-
-            # Strict bleed rejection: must be audible (> -45 dBFS), within 15 dB of loudest stem,
-            # and carry at least 3.5% of total track energy (prevents phantom staves on solo tracks!)
             is_solo_target = sep_engine == f"solo-{s_name}"
-            has_signal = bool(
+            active_flags[s_name] = bool(
                 wav_p is not None
                 and (
                     is_solo_target
@@ -306,22 +313,59 @@ class ProjectManager:
                 )
             )
 
-            base_prog = 62.0 + (idx / total_stems) * 26.0
-            if has_signal and wav_p is not None:
+        active_names = [s for s in ordered_names if active_flags[s]]
+        if active_names:
+            labels_str = ", ".join(STEM_CATALOG[s]["label"] for s in active_names)
+            self._update_progress(
+                project_id,
+                64.0,
+                f"Transcribing {labels_str} in parallel & extracting original timbres...",
+            )
+
+        # Warm-load Basic Pitch ONNX once before parallel fan-out (zero thread-lock contention)
+        if any(not STEM_CATALOG[s]["is_drum"] for s in active_names):
+            try:
+                from .transcriber import _get_basic_pitch_model
+
+                _get_basic_pitch_model()
+            except Exception:
+                pass
+
+        done_count = 0
+        progress_lock = threading.Lock()
+
+        def _transcribe_and_sample(s_name: str):
+            nonlocal done_count
+            wav_p = stem_metrics[s_name][0]
+            if not active_flags[s_name] or wav_p is None:
+                return s_name, [], [], None
+            s_notes = transcribe_stem(wav_p, s_name)
+            s_map, s_sfz = (
+                build_auto_sampler(project_id, s_name, wav_p, s_notes, samples_dir)
+                if s_notes
+                else ([], None)
+            )
+            with progress_lock:
+                done_count += 1
+                frac = done_count / max(1, len(active_names))
                 self._update_progress(
                     project_id,
-                    base_prog,
-                    f"Transcribing {cfg['label']} to expressive MIDI & extracting original timbre...",
+                    66.0 + frac * 22.0,
+                    f"Transcribed {STEM_CATALOG[s_name]['label']} ({done_count}/{len(active_names)} active stems)...",
                 )
-                stem_notes = transcribe_stem(wav_p, s_name)
-                sampler_map, sfz_path = (
-                    build_auto_sampler(project_id, s_name, wav_p, stem_notes, samples_dir)
-                    if stem_notes
-                    else ([], None)
-                )
-            else:
-                stem_notes = []
-                sampler_map, sfz_path = [], None
+            return s_name, s_notes, s_map, s_sfz
+
+        results_by_stem: Dict[str, tuple] = {}
+        max_workers = max(1, min(4, len(active_names)))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for s_name, s_notes, s_map, s_sfz in pool.map(_transcribe_and_sample, ordered_names):
+                results_by_stem[s_name] = (s_notes, s_map, s_sfz)
+
+        for s_name in ordered_names:
+            wav_p, rms_db, _, peaks = stem_metrics[s_name]
+            cfg = STEM_CATALOG[s_name]
+            has_signal = active_flags[s_name]
+            stem_notes, sampler_map, sfz_path = results_by_stem[s_name]
 
             notes_by_stem[s_name] = stem_notes
             stems_info.append(

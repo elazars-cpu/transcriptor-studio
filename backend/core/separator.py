@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -12,25 +14,31 @@ from scipy.signal import butter, sosfiltfilt
 logger = logging.getLogger(__name__)
 
 _MODEL_LOCK = threading.Lock()
-_DEMUCS_MODEL = None
+_DEMUCS_MODELS: Dict[str, object] = {}
 _DEMUCS_MODEL_NAME = "htdemucs_6s"
 
 ProgressCallback = Optional[Callable[[float, str], None]]
 
 
-def _get_demucs_model():
-    global _DEMUCS_MODEL
+def _get_demucs_model(model_name: str = _DEMUCS_MODEL_NAME):
     with _MODEL_LOCK:
-        if _DEMUCS_MODEL is None:
+        if model_name not in _DEMUCS_MODELS:
             import torch
             from demucs.pretrained import get_model
 
-            logger.info("Loading Demucs model: %s", _DEMUCS_MODEL_NAME)
-            model = get_model(_DEMUCS_MODEL_NAME)
+            # Maximize multi-core CPU throughput on non-CUDA machines
+            cpu_threads = max(2, os.cpu_count() or 4)
+            try:
+                torch.set_num_threads(cpu_threads)
+            except Exception:
+                pass
+
+            logger.info("Loading Demucs model: %s (CPU threads=%d)", model_name, cpu_threads)
+            model = get_model(model_name)
             model.cpu()
             model.eval()
-            _DEMUCS_MODEL = model
-        return _DEMUCS_MODEL
+            _DEMUCS_MODELS[model_name] = model
+        return _DEMUCS_MODELS[model_name]
 
 
 def _bandpass(audio: np.ndarray, sr: int, low: Optional[float], high: Optional[float]) -> np.ndarray:
@@ -85,10 +93,12 @@ def separate_stems(
     output_dir: Path,
     progress_cb: ProgressCallback = None,
     use_demucs: bool = True,
+    model_name: str = _DEMUCS_MODEL_NAME,
 ) -> Tuple[Dict[str, Path], str]:
     """
-    Separate stereo WAV into 6 isolated stems using Meta Demucs htdemucs_6s:
+    Separate stereo WAV into isolated stems using Meta Demucs (htdemucs_6s or fast htdemucs):
     vocals, drums, bass, piano, guitar, other.
+    Tuned for fast CPU execution (overlap=0.1, multi-threaded PyTorch, parallel WAV export).
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     audio, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
@@ -105,16 +115,16 @@ def separate_stems(
         from demucs.apply import apply_model
 
         if progress_cb:
-            progress_cb(0.08, "Loading Demucs htdemucs_6s neural model...")
+            progress_cb(0.08, f"Loading Demucs {model_name} neural model...")
 
-        model = _get_demucs_model()
+        model = _get_demucs_model(model_name)
         target_sr = model.samplerate
 
         if sr != target_sr:
             import librosa
 
-            ch0 = librosa.resample(audio[:, 0], orig_sr=sr, target_sr=target_sr)
-            ch1 = librosa.resample(audio[:, 1], orig_sr=sr, target_sr=target_sr)
+            ch0 = librosa.resample(audio[:, 0], orig_sr=sr, target_sr=target_sr, res_type="kaiser_fast")
+            ch1 = librosa.resample(audio[:, 1], orig_sr=sr, target_sr=target_sr, res_type="kaiser_fast")
             audio_proc = np.stack([ch0, ch1], axis=1).astype(np.float32)
         else:
             audio_proc = audio
@@ -127,16 +137,16 @@ def separate_stems(
         wav_norm = (wav_tensor - mean) / std
 
         if progress_cb:
-            progress_cb(0.22, "Running 6-stem AI separation (Demucs htdemucs_6s)...")
+            progress_cb(0.22, f"Running AI stem separation ({model_name}, CPU fast mode)...")
 
-        with torch.no_grad():
+        with torch.inference_mode():
             sources = apply_model(
                 model,
                 wav_norm,
                 device="cpu",
                 shifts=0,
                 split=True,
-                overlap=0.25,
+                overlap=0.1,
                 progress=False,
                 num_workers=0,
             )[0]
@@ -144,20 +154,26 @@ def separate_stems(
         sources = sources * std + mean
 
         if progress_cb:
-            progress_cb(0.85, "Writing isolated WAV stems...")
+            progress_cb(0.86, "Writing isolated WAV stems in parallel...")
 
         stem_paths: Dict[str, Path] = {}
-        for idx, source_name in enumerate(model.sources):
+
+        def _write_one(idx_name):
+            idx, source_name = idx_name
             stem_np = sources[idx].cpu().numpy().T  # (samples, 2)
             stem_np = np.clip(stem_np, -1.0, 1.0).astype(np.float32)
             out_file = output_dir / f"{source_name}.wav"
             sf.write(str(out_file), stem_np, target_sr, subtype="PCM_16")
-            stem_paths[source_name] = out_file
+            return source_name, out_file
+
+        with ThreadPoolExecutor(max_workers=len(model.sources)) as pool:
+            for source_name, out_file in pool.map(_write_one, enumerate(model.sources)):
+                stem_paths[source_name] = out_file
 
         if progress_cb:
-            progress_cb(1.0, "6 stems isolated cleanly")
+            progress_cb(1.0, f"{len(model.sources)} stems isolated cleanly")
 
-        return stem_paths, f"demucs-{_DEMUCS_MODEL_NAME}"
+        return stem_paths, f"demucs-{model_name}"
 
     except Exception as exc:
         logger.warning("Demucs separation failed (%s); falling back to spectral HPSS.", exc)
