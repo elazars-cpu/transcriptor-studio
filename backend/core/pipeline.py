@@ -28,7 +28,7 @@ from .models import (
 )
 from .pdf_exporter import render_musicxml_to_pdf
 from .separator import separate_stems
-from .transcriber import build_midi_file, transcribe_stem
+from .transcriber import build_midi_file, clean_transcribed_notes, transcribe_stem
 
 logger = logging.getLogger(__name__)
 
@@ -428,6 +428,43 @@ class ProjectManager:
             proj.stage = "Studio ready"
             proj.status = "ready"
             self._save_project(proj)
+
+    def clean_project_overtones(self, project_id: str) -> ProjectDetail:
+        """Apply spectral overtone suppression & de-glitching to all existing stems of a project in <1s."""
+        with self._lock:
+            proj = self._projects.get(project_id)
+            if not proj:
+                raise KeyError("Project not found")
+            p_dir = self._project_dir(project_id)
+            for s in proj.stems:
+                stem_notes = proj.notes.get(s.name, [])
+                if not stem_notes or s.is_drum:
+                    continue
+                mono, sr = None, 44100
+                stem_wav = p_dir / "stems" / f"{s.name}.wav"
+                if stem_wav.exists():
+                    audio, sr = sf.read(str(stem_wav), dtype="float32", always_2d=True)
+                    mono = audio.mean(axis=1)
+                cleaned = clean_transcribed_notes(stem_notes, stem_name=s.name, mono=mono, sr=sr)
+                proj.notes[s.name] = cleaned
+                s.note_count = len(cleaned)
+
+            xml_path = p_dir / "score.musicxml"
+            _, chords, _ = build_musicxml(
+                notes_by_stem=proj.notes,
+                title=proj.title,
+                bpm=proj.bpm,
+                tonic=proj.key,
+                mode=proj.mode,
+                time_signature=proj.time_signature,
+                quantize_grid=proj.quantize_grid,
+                transpose_semitones=proj.transpose_semitones,
+                include_chords=proj.include_chords,
+                output_path=xml_path,
+            )
+            proj.chords = chords
+            self._save_project(proj)
+            return proj
 
     def update_stem_notes(self, project_id: str, stem_name: str, notes: List[NoteEvent]) -> ProjectDetail:
         with self._lock:

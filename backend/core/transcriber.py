@@ -186,6 +186,203 @@ def _fallback_cqt_transcribe(wav_path: Path, stem_name: str) -> List[NoteEvent]:
     return notes
 
 
+_HARMONIC_INTERVALS = {12, 19, 24, 28, 31, 36}
+
+
+def _spectral_pitch_energy(mono: np.ndarray, sr: int, start: float, end: float, midi_pitch: int) -> float:
+    """Measure narrow-band DFT energy around a MIDI pitch's fundamental frequency in the stem audio."""
+    s_idx = max(0, int(start * sr))
+    e_idx = min(len(mono), int(min(end, start + 0.18) * sr))
+    if e_idx - s_idx < 64:
+        return 0.0
+    seg = mono[s_idx:e_idx].astype(np.float64)
+    seg = seg * np.hanning(len(seg))
+    freq = float(librosa.midi_to_hz(midi_pitch))
+    t = np.arange(len(seg), dtype=np.float64) / float(sr)
+    # Check exact freq and +-1.5% detuning tolerance
+    best = 0.0
+    for mult in (0.99, 1.0, 1.01):
+        omega = 2.0 * np.pi * (freq * mult) * t
+        c = float(np.dot(seg, np.cos(omega)))
+        s = float(np.dot(seg, np.sin(omega)))
+        mag = (c * c + s * s) ** 0.5 / len(seg)
+        if mag > best:
+            best = mag
+    return best
+
+
+def clean_transcribed_notes(
+    notes: List[NoteEvent],
+    stem_name: str,
+    raw_amps: Optional[Dict[str, float]] = None,
+    mono: Optional[np.ndarray] = None,
+    sr: int = 44100,
+) -> List[NoteEvent]:
+    """
+    Studio-grade post-transcription cleaner:
+    1. Suppresses harmonic overtone ghosts (+12/+19/+24/+28 semitones above active fundamentals)
+       verified against real stem spectral energy & neural confidence.
+    2. Merges same-pitch micro-splits (<35ms gap with tiny fragment) into clean sustained notes.
+    3. Enforces clean single-line phrasing on monophonic-dominant stems (bass, vocals), eliminating
+       string ring-over dyads and ultra-short octave-jump fret-noise artifacts.
+    """
+    if len(notes) < 2:
+        return notes
+
+    cfg = STEM_CATALOG.get(stem_name, STEM_CATALOG["other"])
+    if cfg["is_drum"]:
+        return notes
+
+    is_mono_dominant = stem_name in ("bass", "vocals")
+    sorted_notes = sorted(notes, key=lambda n: (n.start, n.pitch))
+    amps = raw_amps or {}
+
+    # Pass 1: Merge same-pitch micro-splits (e.g. 80ms fragment immediately followed by same pitch)
+    merged: List[NoteEvent] = []
+    for n in sorted_notes:
+        matched_idx = None
+        for idx in range(len(merged) - 1, max(-1, len(merged) - 6), -1):
+            prev = merged[idx]
+            if prev.pitch == n.pitch:
+                gap = n.start - prev.end
+                if -0.04 <= gap <= 0.035 and (
+                    (prev.end - prev.start) < 0.11 or (n.end - n.start) < 0.11
+                ):
+                    matched_idx = idx
+                break
+        if matched_idx is not None:
+            prev = merged[matched_idx]
+            merged[matched_idx] = NoteEvent(
+                id=prev.id,
+                stem=prev.stem,
+                pitch=prev.pitch,
+                start=min(prev.start, n.start),
+                end=max(prev.end, n.end),
+                velocity=max(prev.velocity, n.velocity),
+                pitch_bend=prev.pitch_bend,
+            )
+            amps[prev.id] = max(amps.get(prev.id, 0.5), amps.get(n.id, 0.5))
+        else:
+            merged.append(n)
+
+    # Pass 2: Harmonic overtone suppression (exact +12, +19, +24, +28, +31 semitones above active fundamental)
+    drop_ids = set()
+    for i, low in enumerate(merged):
+        if low.id in drop_ids:
+            continue
+        low_amp = amps.get(low.id, low.velocity / 127.0)
+        low_dur = low.end - low.start
+        for j in range(len(merged)):
+            if i == j:
+                continue
+            high = merged[j]
+            if high.id in drop_ids or high.pitch <= low.pitch:
+                continue
+            interval = high.pitch - low.pitch
+            if interval not in _HARMONIC_INTERVALS:
+                continue
+
+            # Must overlap in time (either near-simultaneous onset or starting while fundamental rings)
+            simultaneous = abs(high.start - low.start) <= 0.085
+            during_sustain = low.start <= high.start <= low.end - 0.02
+            if not (simultaneous or during_sustain):
+                continue
+
+            high_amp = amps.get(high.id, high.velocity / 127.0)
+            high_dur = high.end - high.start
+
+            if is_mono_dominant:
+                # On bass/vocals, an overlapping +12/+19/+24 harmonic is almost always an overtone!
+                # Only keep it if it clearly outlasts the fundamental AND is dramatically stronger spectrally.
+                independently_sustained = (high.end - low.end) > 0.22
+                if not independently_sustained:
+                    drop_ids.add(high.id)
+                    continue
+                if mono is not None:
+                    e_low = _spectral_pitch_energy(mono, sr, high.start, min(low.end, high.end), low.pitch)
+                    e_high = _spectral_pitch_energy(mono, sr, high.start, min(low.end, high.end), high.pitch)
+                    if e_high < e_low * 1.8:
+                        drop_ids.add(high.id)
+                elif high_amp <= low_amp * 1.15:
+                    drop_ids.add(high.id)
+            else:
+                # Polyphonic stems (piano, guitar, strings): only drop clearly weaker ghost overtones
+                if simultaneous and high_amp < low_amp * 0.72 and high_dur <= low_dur * 1.05:
+                    if mono is not None:
+                        e_low = _spectral_pitch_energy(mono, sr, high.start, high.end, low.pitch)
+                        e_high = _spectral_pitch_energy(mono, sr, high.start, high.end, high.pitch)
+                        if e_high < e_low * 0.55:
+                            drop_ids.add(high.id)
+                    else:
+                        drop_ids.add(high.id)
+
+    after_overtones = [n for n in merged if n.id not in drop_ids]
+
+    # Pass 3: Monophonic-dominant stem cleanup (bass & vocals)
+    # Collapse residual near-simultaneous bleed dyads & remove ultra-short extreme harmonic squeaks
+    if is_mono_dominant and len(after_overtones) >= 2:
+        # 3a. Group near-simultaneous onsets (<= 70ms) and keep the clearest fundamental note
+        mono_clean: List[NoteEvent] = []
+        i = 0
+        while i < len(after_overtones):
+            cluster = [after_overtones[i]]
+            j = i + 1
+            while j < len(after_overtones) and (after_overtones[j].start - cluster[0].start) <= 0.07:
+                cluster.append(after_overtones[j])
+                j += 1
+
+            if len(cluster) == 1:
+                mono_clean.append(cluster[0])
+            else:
+                # Score each candidate: favor fundamental pitch (lower for bass), longer duration & stronger onset
+                def _score(ev: NoteEvent) -> float:
+                    dur = min(0.8, ev.end - ev.start)
+                    vel_s = ev.velocity / 127.0
+                    amp_s = amps.get(ev.id, vel_s)
+                    if stem_name == "bass":
+                        # Bass fundamentals sit lower; bonus for lower pitch in a simultaneous collision
+                        min_p = min(c.pitch for c in cluster)
+                        low_bonus = 0.28 if ev.pitch == min_p else 0.0
+                        return amp_s * 0.45 + dur * 0.35 + vel_s * 0.20 + low_bonus
+                    return amp_s * 0.50 + dur * 0.30 + vel_s * 0.20
+
+                winner = max(cluster, key=_score)
+                mono_clean.append(winner)
+            i = j
+
+        # 3b. Remove isolated ultra-short (<110ms) extreme high-octave squeaks (>14 semitones above neighbors)
+        filtered: List[NoteEvent] = []
+        for idx, cur in enumerate(mono_clean):
+            dur = cur.end - cur.start
+            if dur < 0.115 and 0 < idx < len(mono_clean) - 1:
+                prev_p = mono_clean[idx - 1].pitch
+                next_p = mono_clean[idx + 1].pitch
+                if cur.pitch - prev_p >= 14 and cur.pitch - next_p >= 14:
+                    continue
+            filtered.append(cur)
+
+        # 3c. Trim string ring-over tails so previous note doesn't overlap next onset in quantization
+        for idx in range(len(filtered) - 1):
+            cur = filtered[idx]
+            nxt = filtered[idx + 1]
+            if cur.end > nxt.start:
+                trimmed_end = max(cur.start + 0.05, nxt.start - 0.005)
+                filtered[idx] = NoteEvent(
+                    id=cur.id,
+                    stem=cur.stem,
+                    pitch=cur.pitch,
+                    start=cur.start,
+                    end=round(trimmed_end, 4),
+                    velocity=cur.velocity,
+                    pitch_bend=cur.pitch_bend,
+                )
+
+        after_overtones = filtered
+
+    after_overtones.sort(key=lambda n: (n.start, n.pitch))
+    return after_overtones
+
+
 def transcribe_stem(wav_path: Path, stem_name: str, use_basic_pitch: bool = True) -> List[NoteEvent]:
     """Transcribe a single isolated stem into expressive NoteEvent list."""
     cfg = STEM_CATALOG.get(stem_name, STEM_CATALOG["other"])
@@ -226,6 +423,7 @@ def transcribe_stem(wav_path: Path, stem_name: str, use_basic_pitch: bool = True
         )
 
         notes: List[NoteEvent] = []
+        raw_amps: Dict[str, float] = {}
         for item in note_events:
             start_t, end_t, pitch_i, amp = float(item[0]), float(item[1]), int(item[2]), float(item[3])
             pitch_bends = item[4] if len(item) > 4 else None
@@ -240,9 +438,11 @@ def transcribe_stem(wav_path: Path, stem_name: str, use_basic_pitch: bool = True
                 bend_semi = round(float(np.median(pitch_bends)) / 3.0, 3)
 
             vel = _calibrate_velocity_from_audio(mono, sr, start_t, end_t, amp)
+            nid = f"{stem_name}-{uuid.uuid4().hex[:8]}"
+            raw_amps[nid] = amp
             notes.append(
                 NoteEvent(
-                    id=f"{stem_name}-{uuid.uuid4().hex[:8]}",
+                    id=nid,
                     stem=stem_name,
                     pitch=pitch_i,
                     start=round(start_t, 4),
@@ -252,7 +452,7 @@ def transcribe_stem(wav_path: Path, stem_name: str, use_basic_pitch: bool = True
                 )
             )
 
-        notes.sort(key=lambda n: (n.start, n.pitch))
+        notes = clean_transcribed_notes(notes, stem_name=stem_name, raw_amps=raw_amps, mono=mono, sr=sr)
         return notes
 
     except Exception as exc:

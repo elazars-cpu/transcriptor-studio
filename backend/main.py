@@ -176,6 +176,15 @@ def get_musicxml(
         raise HTTPException(status_code=404, detail="Project not found")
 
 
+@app.post("/api/projects/{project_id}/clean", response_model=ProjectDetail)
+def clean_overtones(project_id: str):
+    """Run spectral overtone suppression & monophonic de-glitching on an existing project."""
+    try:
+        return manager.clean_project_overtones(project_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+
 @app.put("/api/projects/{project_id}/notes", response_model=ProjectDetail)
 def update_notes(project_id: str, body: NotesUpdateRequest):
     try:

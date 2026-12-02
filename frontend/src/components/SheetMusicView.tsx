@@ -8,6 +8,7 @@ import {
   Sparkles,
   Crosshair,
   Unlock,
+  Wand2,
 } from 'lucide-react';
 import type { StemInfo } from '../types';
 
@@ -29,8 +30,10 @@ interface SheetMusicViewProps {
   bpm: number;
   currentTime: number;
   isPlaying: boolean;
+  isCleaning?: boolean;
   getPlaybackTime: () => number;
   onSeek: (timeSec: number) => void;
+  onCleanOvertones?: () => void;
   onChangeSelectedStems: (stems: string[]) => void;
   onChangeQuantize: (grid: '1/4' | '1/8' | '1/16' | '1/32') => void;
   onToggleChords: () => void;
@@ -83,8 +86,10 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
     bpm,
     currentTime,
     isPlaying,
+    isCleaning,
     getPlaybackTime,
     onSeek,
+    onCleanOvertones,
     onChangeSelectedStems,
     onChangeQuantize,
     onToggleChords,
@@ -492,6 +497,19 @@ export const SheetMusicView: React.FC<SheetMusicViewProps> = React.memo(
             >
               Find Playhead
             </button>
+
+            {onCleanOvertones && (
+              <button
+                type="button"
+                disabled={isCleaning}
+                onClick={onCleanOvertones}
+                title="Remove harmonic overtone ghosts (+12/+19 st), micro-splits & ring-over dyads"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
+              >
+                <Wand2 className="h-3 w-3" />
+                {isCleaning ? 'Cleaning...' : 'Clean Overtones'}
+              </button>
+            )}
 
             <div className="flex items-center gap-1 rounded-lg bg-[#080A10] px-2 py-1 text-[11px] text-slate-400">
               <span>Grid</span>

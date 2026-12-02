@@ -179,6 +179,7 @@ def _populate_voice_part(
     transpose_semitones: int,
     prefer_flats: bool,
     is_drum: bool = False,
+    monophonic: bool = False,
 ) -> None:
     """
     Quantize NoteEvents into clean, non-overlapping chords/notes inside a music21 Part.
@@ -205,6 +206,10 @@ def _populate_voice_part(
         max_slot = max(grid_ql, min(next_off - off, remaining_in_bar))
 
         # Deduplicate pitches at same onset
+        if monophonic and len(group) > 1:
+            # Keep the single strongest/longest fundamental note so quantization never creates fake dyads
+            best_item = max(group, key=lambda item: (item[1] * 0.5 + (item[2] / 127.0) * 0.5, -item[0]))
+            group = [best_item]
         unique_pitches = sorted({p for p, _, _ in group})
         median_dur = sorted(d for _, d, _ in group)[len(group) // 2]
         raw_dur = min(median_dur, max_slot)
@@ -402,6 +407,7 @@ def build_musicxml(
                 transpose_semitones=transpose_semitones,
                 prefer_flats=prefer_flats,
                 is_drum=bool(cfg["is_drum"]),
+                monophonic=stem_name in ("bass", "vocals"),
             )
             part.makeMeasures(inPlace=True)
             part.makeRests(fillGaps=True, inPlace=True)

@@ -113,6 +113,13 @@ export const api = {
     return handleJson(res);
   },
 
+  async cleanOvertones(projectId: string): Promise<ProjectDetail> {
+    const res = await fetch(resolveApiUrl(`/api/projects/${projectId}/clean`), {
+      method: 'POST',
+    });
+    return handleJson(res);
+  },
+
   async updateSettings(
     projectId: string,
     settings: Partial<{

@@ -75,6 +75,7 @@ export function App() {
   const [musicXml, setMusicXml] = React.useState<string | null>(null);
   const [xmlLoading, setXmlLoading] = React.useState(false);
   const [savingNotes, setSavingNotes] = React.useState(false);
+  const [cleaningOvertones, setCleaningOvertones] = React.useState(false);
   const [editingTitle, setEditingTitle] = React.useState(false);
   const [titleDraft, setTitleDraft] = React.useState('');
 
@@ -445,6 +446,21 @@ export function App() {
     }
   };
 
+  const handleCleanOvertones = async () => {
+    if (!activeProject) return;
+    setCleaningOvertones(true);
+    setErrorBanner(null);
+    try {
+      const updated = await api.cleanOvertones(activeProject.id);
+      setActiveProject(updated);
+      engineRef.current?.updateNotes(updated.notes);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to clean overtones');
+    } finally {
+      setCleaningOvertones(false);
+    }
+  };
+
   // Combine stem waveforms into a master waveform for the top scrubber
   const masterPeaks = React.useMemo(() => {
     if (!activeProject || activeProject.stems.length === 0) return [];
@@ -759,8 +775,10 @@ export function App() {
                     bpm={activeProject.bpm}
                     currentTime={currentTime}
                     isPlaying={isPlaying}
+                    isCleaning={cleaningOvertones}
                     getPlaybackTime={() => engineRef.current?.getCurrentTime() ?? currentTime}
                     onSeek={(t) => engineRef.current?.seek(t)}
+                    onCleanOvertones={handleCleanOvertones}
                     onChangeSelectedStems={setSelectedStems}
                     onChangeQuantize={handleChangeQuantize}
                     onToggleChords={() => setIncludeChords((v) => !v)}

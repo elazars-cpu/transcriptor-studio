@@ -194,3 +194,26 @@ def test_solo_bass_has_zero_phantom_stems(client: TestClient, tmp_path: Path):
         assert by_name[phantom]["has_audio"] is False, f"Phantom stem {phantom} should be inactive"
         assert by_name[phantom]["note_count"] == 0, f"Phantom stem {phantom} should have 0 notes"
 
+
+def test_overtone_suppression_removes_octave_and_twelfth_ghosts():
+    from backend.core.models import NoteEvent
+    from backend.core.transcriber import clean_transcribed_notes
+
+    raw = [
+        # Measure 78 exact scenario: B1 (35) fundamental + B2 (47) +12 overtone ghost
+        NoteEvent(id="n1", stem="bass", pitch=35, start=1.000, end=1.370, velocity=77),
+        NoteEvent(id="n2", stem="bass", pitch=47, start=1.000, end=1.140, velocity=64),
+        # Micro-split same pitch C2 (36)
+        NoteEvent(id="n3", stem="bass", pitch=36, start=2.000, end=2.080, velocity=65),
+        NoteEvent(id="n4", stem="bass", pitch=36, start=2.082, end=2.450, velocity=86),
+        # D2 (38) + A3 (57) +19 3rd harmonic ghost
+        NoteEvent(id="n5", stem="bass", pitch=38, start=3.000, end=3.400, velocity=82),
+        NoteEvent(id="n6", stem="bass", pitch=57, start=3.005, end=3.150, velocity=60),
+    ]
+    cleaned = clean_transcribed_notes(raw, stem_name="bass")
+    pitches = [n.pitch for n in cleaned]
+    assert pitches == [35, 36, 38], f"Expected clean fundamentals [35, 36, 38], got {pitches}"
+    # Verify micro-split C2 merged into one sustained note
+    assert cleaned[1].end == pytest.approx(2.450, abs=0.01)
+
+
